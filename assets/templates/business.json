@@ -7,7 +7,7 @@
   "p": "margin:10px 0;font-size:15px;color:#2d3436;",
   "strong": "color:#0984e3;font-weight:700;",
   "em": "color:#636e72;",
-  "blockquote": "margin:16px 0;padding:14px 18px;background:linear-gradient(135deg,#e8f4fd,#f0f8ff);border-radius:6px;color:#636e72;font-size:14px;border:1px solid #dfe6e9;",
+  "blockquote": "margin:16px 0;padding:14px 18px;background:linear-gradient(135deg,#e8f4fd,#f0f8ff);border-radius:6px;color:#636e72;font-size:14px;border:1px solid #dfe6e9;background-color:#e8f4fd;",
   "pre": "margin:16px 0;padding:16px;background-color:#2d3436;color:#dfe6e9;border-radius:6px;overflow-x:auto;font-size:14px;line-height:1.6;",
   "pre code": "background-color:transparent;color:#dfe6e9;",
   "code": "font-family:'Consolas','Courier New',monospace;background-color:#f0f0f0;color:#e17055;padding:2px 6px;border-radius:3px;font-size:13px;",

@@ -18,7 +18,7 @@
   "table": "width:100%;border-collapse:collapse;margin:16px 0;font-size:14px;",
   "th": "background:#52b788;color:#fff;font-weight:700;padding:10px 14px;border:none;",
   "td": "padding:9px 14px;border-bottom:1px solid #d8f3dc;color:#3a5a40;",
-  "hr": "border:none;height:1px;background:linear-gradient(to right,transparent,#95d5b2,transparent);margin:22px 0;",
+  "hr": "border:none;height:1px;background:linear-gradient(to right,transparent,#95d5b2,transparent);margin:22px 0;background-color:#95d5b2;",
   "del": "color:#b7e4c7;",
   "h5": "font-size:14px;font-weight:600;color:#666;margin:12px 0 6px 0;",
   "h6": "font-size:13px;font-weight:600;color:#888;margin:10px 0 4px 0;text-transform:uppercase;letter-spacing:0.5px;"

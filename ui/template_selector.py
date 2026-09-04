@@ -4,6 +4,10 @@ from PySide6.QtWidgets import QComboBox
 
 TEMPLATE_LABELS = {
     "default": "默认主题",
+    "wechat_clean": "公众号·极简绿",
+    "wechat_card": "公众号·暖卡风",
+    "wechat_news": "公众号·报刊风",
+    "wechat_tech": "公众号·代码风",
     "paper": "素纸笔记",
     "coral": "珊瑚暖调",
     "nord": "北极冰蓝",
