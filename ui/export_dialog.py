@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 
 from core.config import config_manager
 from core.i18n import tr
-from core.renderer import render_full_page, render_html, _load_template, strip_max_width, _fix_local_image_paths
+from core.renderer import build_wechat_html, render_html, _load_template, strip_max_width, _fix_local_image_paths
 from ui.upload_worker import ImageUploadWorker
 
 
@@ -185,11 +185,11 @@ class ExportDialog(QDialog):
 
     def _copy_wechat(self):
         from core.clipboard import copy_rich_text
-        full_html = render_full_page(self._markdown, self._template)
+        html = build_wechat_html(self._markdown, self._template)
         if self._upload_cb.isChecked():
-            self._start_upload(full_html, self._finish_copy_wechat)
+            self._start_upload(html, self._finish_copy_wechat)
         else:
-            self._finish_copy_wechat(full_html)
+            self._finish_copy_wechat(html)
 
     def _finish_copy_wechat(self, html: str):
         from core.clipboard import copy_rich_text

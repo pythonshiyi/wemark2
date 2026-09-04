@@ -1,11 +1,22 @@
 import base64
 import mimetypes
 import os
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 import pyperclip
 from bs4 import BeautifulSoup
 from PySide6.QtCore import QMimeData
 from PySide6.QtWidgets import QApplication
+
+
+def _resolve_image_path(src: str, base_path: str) -> str:
+    """把 img src 解析为本地路径:支持绝对路径、相对路径与 file:// URI。"""
+    if src.startswith("file://"):
+        return url2pathname(urlparse(src).path)
+    if os.path.isabs(src):
+        return src
+    return os.path.join(base_path, src) if base_path else src
 
 
 def _generate_html_format(html: str) -> str:
@@ -47,7 +58,7 @@ def copy_rich_text(html: str, base_path: str = None) -> None:
             src = img.get("src", "")
             if src.startswith("data:") or src.startswith("http"):
                 continue
-            local_path = src if os.path.isabs(src) else os.path.join(base_path, src)
+            local_path = _resolve_image_path(src, base_path)
             if os.path.exists(local_path):
                 try:
                     with open(local_path, "rb") as f:

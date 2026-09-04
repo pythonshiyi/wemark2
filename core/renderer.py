@@ -306,3 +306,271 @@ def get_template_names() -> list:
     return sorted(
         [tf.stem for tf in _templates_dir().glob("*.json") if not tf.stem.startswith("_")]
     )
+
+
+# ---------------------------------------------------------------------------
+# 微信公众号粘贴兼容管线
+# ---------------------------------------------------------------------------
+# 为什么必须有这条管线?预览页(render_full_page)由 QtWebEngine 渲染,浏览器会完整执行
+# <style> 与 class/伪元素;但粘贴到公众号编辑器时,内容要过微信的 HTML 清洗器,它:
+#   1. 丢弃 <style>/<link>/<script>,只认标签上的内联 style —— body{} 里的字体栈、行高、
+#      颜色若不下沉到每个块级,正文会全线回落公众号默认,看起来"排版全丢";
+#   2. 清掉 class / id / data-* 等属性 —— language-xxx、锚点 id、toc/math/mermaid 标记全失效;
+#   3. 不执行伪元素 —— 主题用 "ul li::before" 画的列表符号会消失;
+#   4. 不跑任何脚本 —— KaTeX / mermaid / 页内锚点跳转在公众号内无意义。
+# 因此"复制到公众号"必须走这里:全量内联 + 符号文本化 + 脚本占位退化为可读文本。
+
+_WECHAT_BLOCK_TAGS = [
+    "p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote",
+    "td", "th", "pre", "div", "figcaption", "caption", "section",
+]
+# 可从 body{} 这类容器样式中下发的可继承属性(排除 margin/padding/max-width 等盒子属性)
+_WECHAT_INHERIT_PROPS = (
+    "font-family", "line-height", "color", "font-size",
+    "letter-spacing", "text-align",
+)
+# 公众号粘贴时大概率保留的属性白名单,其余(class/id/data-*/事件/样式无关)一律剔除
+_WECHAT_ATTR_ALLOW = {
+    "style", "href", "src", "alt", "title",
+    "width", "height", "align", "valign", "bgcolor",
+    "border", "cellpadding", "cellspacing", "colspan", "rowspan",
+}
+_BULLET_BY_LIST_STYLE = {"disc": "•", "circle": "○", "square": "▪"}
+
+
+def _parse_css_rules(css_text: str) -> list:
+    """把任意 '选择器 { 声明 }' 文本拆成 [(selector, props)] 列表(按出现顺序)。"""
+    css_text = re.sub(r"/\*.*?\*/", "", css_text or "", flags=re.S)
+    rules = []
+    for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", css_text):
+        props = _parse_styles(m.group(2))
+        if not props:
+            continue
+        for sel in m.group(1).split(","):
+            sel = sel.strip()
+            if not sel or sel.startswith(("@", ":")):
+                continue
+            rules.append((sel, props))
+    return rules
+
+
+def _merge_props(el, props: dict, overwrite: bool = True) -> None:
+    if not props:
+        return
+    cur = _parse_styles(el.get("style", ""))
+    if overwrite:
+        merged = {**cur, **props}
+    else:
+        merged = {**cur, **{k: v for k, v in props.items() if k not in cur}}
+    el["style"] = _style_to_str(merged)
+
+
+def _inheritable_from(template: dict, custom_css: str) -> dict:
+    """汇总 body{} / html{} 中值得下发的可继承属性(自定义 CSS 后者覆盖前者)。"""
+    merged: dict = {}
+    raw = template.get("_page_style", "")
+    m = re.search(r"body\s*\{(.*?)\}", raw, re.S)
+    if m:
+        props = _parse_styles(m.group(1))
+        for k in _WECHAT_INHERIT_PROPS:
+            if k in props:
+                merged[k] = props[k]
+    for sel, props in _parse_css_rules(custom_css):
+        if sel in ("body", "html"):
+            for k in _WECHAT_INHERIT_PROPS:
+                if k in props:
+                    merged[k] = props[k]
+    return merged
+
+
+def _fill_inherit(soup: BeautifulSoup, props: dict) -> None:
+    """把可继承样式补到每个文本块上——只填空,不覆盖主题给具体标签的样式。"""
+    for el in soup.find_all(_WECHAT_BLOCK_TAGS):
+        _merge_props(el, props, overwrite=False)
+
+
+def _apply_wechat_rules(soup: BeautifulSoup, rules: list):
+    """应用非简单选择器规则;ul/ol li::before 伪元素被识别为列表符号,返回 (content, props)。"""
+    bullet = None
+    for sel, props in rules:
+        if re.match(r"^(ul|ol)\s+li:?:?before$", sel):  # 'ul li::before' / 'ul li:before'
+            if bullet is None:
+                content = props.get("content", "•").strip().strip("'\"")
+                extra = {k: v for k, v in props.items() if k != "content"}
+                bullet = (content or "•", extra)
+            continue
+        if "::" in sel:  # 其它伪元素在公众号内无法表达,丢弃
+            continue
+        if sel in ("body", "html"):
+            continue  # 已由 _inheritable_from 统一处理
+        try:
+            targets = soup.select(sel)
+        except Exception:
+            continue
+        for el in targets:
+            _merge_props(el, {k: v for k, v in props.items() if k != "content"})
+    return bullet
+
+
+def _marker_span(char: str, extra: dict) -> str:
+    props = {"display": "inline-block", "margin-right": "8px"}
+    if extra:
+        allowed = ("color", "font-size", "margin-right", "font-weight")
+        props.update({k: v for k, v in extra.items() if k in allowed})
+    return f'<span style="{_style_to_str(props)}">{char}</span>'
+
+
+def _prefix_first_child(el, span_html: str) -> None:
+    """把符号插到元素内容的开头(首个可容纳节点内),避免与文字断开换行。"""
+    for child in el.children:
+        if getattr(child, "name", None):
+            if child.name in ("p", "div", "h1", "h2", "h3", "h4", "blockquote"):
+                _prefix_first_child(child, span_html)
+                return
+            break
+        if isinstance(child, str) and child.strip():
+            break
+    el.insert(0, BeautifulSoup(span_html, "html.parser"))
+
+
+def _apply_list_markers(soup: BeautifulSoup, bullet) -> None:
+    """列表符号文本化:公众号保留 <ul>/<ol> 时不双符号,剥成段落时不丢符号。"""
+
+    def _style_is_none(st: dict) -> bool:
+        # 兼容 list-style-type:none 与简写 list-style:none
+        v = (st.get("list-style-type") or st.get("list-style") or "").strip().lower()
+        return v == "none"
+
+    done = set()
+    # 无序:优先用模板伪元素定义的符号,否则按 list-style-type 映射常见圆点
+    for ul in soup.find_all("ul"):
+        st = _parse_styles(ul.get("style", ""))
+        if _style_is_none(st) and not bullet:
+            continue  # 模板有意不要符号
+        if bullet:
+            char, extra = bullet
+        else:
+            lst = (st.get("list-style-type") or "").strip().lower()
+            char, extra = _BULLET_BY_LIST_STYLE.get(lst or "disc", "•"), {}
+        st["list-style-type"] = "none"
+        ul["style"] = _style_to_str(st)
+        for li in ul.find_all("li", recursive=False):
+            if id(li) in done:
+                continue
+            done.add(id(li))
+            _prefix_first_child(li, _marker_span(char, extra))
+    # 有序:文本序号兜底
+    for ol in soup.find_all("ol"):
+        st = _parse_styles(ol.get("style", ""))
+        if _style_is_none(st):
+            continue
+        st["list-style-type"] = "none"
+        ol["style"] = _style_to_str(st)
+        for i, li in enumerate(ol.find_all("li", recursive=False), start=1):
+            if id(li) in done:
+                continue
+            done.add(id(li))
+            _prefix_first_child(li, _marker_span(f"{i}.", {}))
+
+
+def _block_code_fallback(soup: BeautifulSoup) -> None:
+    """块级代码兜底:公众号若剥掉 <pre> 容器,内层 <code> 仍要自成带底色的块并保留换行。"""
+    for pre in soup.find_all("pre"):
+        code = pre.find("code", recursive=False)
+        if not code:
+            continue
+        pst = _parse_styles(pre.get("style", ""))
+        cst = _parse_styles(code.get("style", ""))
+        for k in ("background-color", "background", "padding", "border-radius"):
+            v = pst.get(k)
+            cur = cst.get(k, "").strip().lower()
+            if v and (not cur or cur == "transparent"):
+                cst[k] = v
+        code["style"] = _style_to_str({**cst, "display": "block", "white-space": "pre-wrap"})
+
+
+def _demote_unsupported_blocks(soup: BeautifulSoup, p_style: str) -> None:
+    """KaTeX / mermaid / 目录这类依赖脚本的结构,在公众号里退化为可读源码文本。"""
+    for span in soup.find_all("span", class_="math inline"):
+        text = span.get_text()
+        span.replace_with(soup.new_string(f"${text}$"))
+    for div in soup.find_all("div", class_="math block"):
+        text = div.get_text().strip("\n").strip()
+        newp = soup.new_tag("p", style=p_style)
+        newp.string = f"$$\n{text}\n$$"
+        div.replace_with(newp)
+    for div in soup.find_all("div", class_="mermaid"):
+        text = div.get_text().strip()
+        newp = soup.new_tag("p", style=p_style)
+        newp.string = text
+        div.replace_with(newp)
+
+
+def _demote_gradient_text(soup: BeautifulSoup) -> None:
+    """渐变色文字(-webkit-background-clip:text)公众号不支持,透明文字会直接消失。
+
+    降级为纯色:取渐变末尾色作为文字颜色,移除 background-clip / text-fill 相关声明。
+    """
+    for el in soup.find_all(style=True):
+        st = el.get("style", "")
+        if "-webkit-text-fill-color" not in st:
+            continue
+        props = _parse_styles(st)
+        fallback = "#333333"
+        m = re.search(r"linear-gradient\([^)]*?,\s*(#[0-9a-fA-F]{3,8})\s*\)", st)
+        if m:
+            fallback = m.group(1)
+        for drop in ("background", "background-image", "-webkit-background-clip",
+                     "background-clip", "-webkit-text-fill-color", "text-shadow"):
+            props.pop(drop, None)
+        props["color"] = fallback
+        el["style"] = _style_to_str(props)
+
+
+def _strip_wechat_attrs(soup: BeautifulSoup) -> None:
+    for el in soup.find_all(True):
+        for attr in list(el.attrs):
+            if attr not in _WECHAT_ATTR_ALLOW:
+                del el.attrs[attr]
+
+
+def build_wechat_html(markdown_text: str, template_name: str = "default",
+                      custom_css: str = None) -> str:
+    """生成可直接粘贴进微信公众号编辑器的 HTML 片段(仅正文)。
+
+    与 render_full_page 的差别:预览用完整 CSS 追求美观;这里放弃 <style>/class/伪元素/
+    脚本,把一切观感压进内联 style,并对公众号必然丢失的结构做文本兜底。
+    """
+    template = _load_template(template_name) or {}
+    css = _custom_css() if custom_css is None else custom_css
+    soup = BeautifulSoup(render_html(markdown_text, template_name), "html.parser")
+
+    # 1) 字体栈/行高/颜色下沉到每个文本块(只填空,不覆盖主题色/字号)
+    inherit = _inheritable_from(template, css)
+    if inherit:
+        _fill_inherit(soup, inherit)
+
+    # 2) 伪元素 bullet + 后代选择器(pre code / ul li 等) + 用户标签规则
+    rules = [(k, _parse_styles(v)) for k, v in template.items()
+             if not k.startswith("_") and not _is_simple_tag(k)]
+    rules.extend(_parse_css_rules(css))
+    bullet = _apply_wechat_rules(soup, rules)
+
+    # 3) 列表符号文本化
+    _apply_list_markers(soup, bullet)
+    # 4) 块级代码兜底(剥 pre 仍有底色/换行)
+    _block_code_fallback(soup)
+    # 5) 公式 / mermaid 退化为源码文本
+    _demote_unsupported_blocks(soup, template.get("p", ""))
+    # 5.1) 渐变色文字降级(impact 等主题的 background-clip:text 在公众号不可表达)
+    _demote_gradient_text(soup)
+    # 6) 只保留公众号可识别的属性
+    _strip_wechat_attrs(soup)
+
+    fragment = "".join(
+        str(c) for c in soup.children
+        if c.name or (hasattr(c, "strip") and c.strip())
+    )
+    fragment = _preserve_spaces(fragment)
+    fragment = _fix_local_image_paths(fragment)
+    return fragment

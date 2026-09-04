@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QAction, QKeySequence
 
 from core.i18n import tr, set_language
-from core.renderer import render_full_page
+from core.renderer import build_wechat_html
 from core.clipboard import copy_rich_text
 from core.config import config_manager
 from core.logger import get_logger
@@ -804,7 +804,7 @@ class MainWindow(QMainWindow):
             return
         md = editor.get_markdown()
         tmpl = self._template_selector.current_template()
-        html = render_full_page(md, tmpl)
+        html = build_wechat_html(md, tmpl)
         tab = self._tab_manager.get_current_tab()
         base = os.path.dirname(tab.file_path) if tab and tab.file_path else None
 
