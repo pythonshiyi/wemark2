@@ -253,6 +253,7 @@
   "settings_cancel": "取消",
   "settings_css_placeholder": "示例:\np { font-size: 16px; }",
   "settings_custom_css": "自定义 CSS（追加到所有模板的 HTML 输出）:",
+  "settings_custom_css_hint": "⚠ 此处规则会覆盖当前主题的同名样式，并一并应用到复制到公众号的内容；留空即使用主题原样。",
   "settings_dark": "深色",
   "settings_default_template": "默认模板:",
   "settings_en": "English",

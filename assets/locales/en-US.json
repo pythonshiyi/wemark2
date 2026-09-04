@@ -253,6 +253,7 @@
   "settings_cancel": "Cancel",
   "settings_css_placeholder": "Example:\np { font-size: 16px; }",
   "settings_custom_css": "Custom CSS (appended to all templates):",
+  "settings_custom_css_hint": "⚠ Rules here override same-name styles of the active theme and apply to WeChat-pasted content too; leave blank to keep theme defaults.",
   "settings_dark": "Dark",
   "settings_default_template": "Default Template:",
   "settings_en": "English",

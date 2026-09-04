@@ -285,6 +285,10 @@ class SettingsDialog(QDialog):
         layout.addLayout(fl)
 
         layout.addWidget(QLabel(tr("settings_custom_css")))
+        hint = QLabel(tr("settings_custom_css_hint"))
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#b45309;font-size:12px;")
+        layout.addWidget(hint)
         self._custom_css = QPlainTextEdit()
         self._custom_css.setPlaceholderText(tr("settings_css_placeholder"))
         self._custom_css.setFont(QFont("Consolas", 11))
