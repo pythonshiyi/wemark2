@@ -45,15 +45,12 @@ class TabManager(QWidget):
         layout.setSpacing(0)
 
         self._tab_bar = QTabBar()
+        self._tab_bar.setObjectName("DocTabBar")
         self._tab_bar.setTabsClosable(True)
         self._tab_bar.setMovable(True)
         self._tab_bar.setExpanding(False)
         self._tab_bar.setDocumentMode(True)
         self._tab_bar.setElideMode(Qt.ElideRight)
-        self._tab_bar.setStyleSheet(
-            "QTabBar::tab { min-height: 28px; padding: 2px 14px; }"
-            "QTabBar::close-button { width: 16px; height: 16px; margin: 2px; }"
-        )
         self._tab_bar.currentChanged.connect(self._on_tab_changed)
         self._tab_bar.tabCloseRequested.connect(self._close_tab)
         self._tab_bar.setContextMenuPolicy(Qt.CustomContextMenu)

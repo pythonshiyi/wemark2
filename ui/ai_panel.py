@@ -47,15 +47,11 @@ class ChatBubble(QFrame):
         top_row = QHBoxLayout()
         top_row.setContentsMargins(0, 0, 0, 0)
         time_label = QLabel(datetime.now().strftime("%H:%M"))
-        time_label.setStyleSheet("color:#aaa;font-size:10px;padding:0 4px;")
+        time_label.setProperty("role", "timestamp")
 
         self._delete_btn = QPushButton("×")
+        self._delete_btn.setObjectName("BubbleDeleteBtn")
         self._delete_btn.setFixedSize(18, 18)
-        self._delete_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: none; color: #ccc; "
-            "font-size: 14px; font-weight: bold; }"
-            "QPushButton:hover { color: #e53935; }"
-        )
         self._delete_btn.setCursor(Qt.PointingHandCursor)
         self._delete_btn.setVisible(False)
         self._delete_btn.clicked.connect(lambda: self.delete_clicked.emit(self))
@@ -78,21 +74,9 @@ class ChatBubble(QFrame):
         self.label = QLabel(text)
         self.label.setWordWrap(True)
         self.label.setTextFormat(Qt.PlainText)
-        self.label.setFont(QFont("Microsoft YaHei", 10))
         self.label.setOpenExternalLinks(True)
         self.label.setTextInteractionFlags(Qt.TextBrowserInteraction)
-
-        if is_user:
-            bg, fg, bbl = "#e3f2fd", "#1565c0", "right"
-        else:
-            bg, fg, bbl = "#ffffff", "#333333", "left"
-
-        self.label.setStyleSheet(
-            f"QLabel {{ background-color: {bg}; color: {fg}; "
-            f"border-radius: 10px; padding: 10px 14px; font-size: 13px; line-height: 1.6; "
-            f"border: 1px solid #e8e8e8; "
-            f"border-bottom-{bbl}-radius: 2px; }}"
-        )
+        self.label.setProperty("role", "bubbleUser" if is_user else "bubbleAssistant")
 
         wrapper = QHBoxLayout()
         if is_user:
@@ -108,20 +92,14 @@ class ChatBubble(QFrame):
         self._usage_label = None
         if not is_user:
             self._usage_label = QLabel()
-            self._usage_label.setStyleSheet(
-                "color:#aaa; font-size:10px; padding:2px 4px;"
-            )
+            self._usage_label.setProperty("role", "usage")
             self._usage_label.setAlignment(Qt.AlignRight)
             self._usage_label.setVisible(False)
             layout.addWidget(self._usage_label)
 
     def _setup_reasoning_section(self, parent_layout):
         self._reasoning_toggle = QPushButton(f"💭 {tr('ai_thinking_toggle')}")
-        self._reasoning_toggle.setStyleSheet(
-            "QPushButton { background: transparent; border: none; color: #9c27b0; "
-            "font-size: 11px; padding: 2px 8px; text-align: left; }"
-            "QPushButton:hover { color: #7b1fa2; text-decoration: underline; }"
-        )
+        self._reasoning_toggle.setProperty("role", "reasoningToggle")
         self._reasoning_toggle.setCursor(Qt.PointingHandCursor)
         self._reasoning_toggle.setVisible(False)
 
@@ -129,12 +107,7 @@ class ChatBubble(QFrame):
         self._reasoning_text.setWordWrap(True)
         self._reasoning_text.setTextFormat(Qt.PlainText)
         self._reasoning_text.setFont(QFont("Microsoft YaHei", 9))
-        self._reasoning_text.setStyleSheet(
-            "QLabel { background-color: #faf5ff; color: #6b46c1; "
-            "border-radius: 6px; padding: 8px 12px; "
-            "border-left: 3px solid #9c27b0; "
-            "margin: 2px 0; }"
-        )
+        self._reasoning_text.setProperty("role", "reasoningText")
         self._reasoning_text.setVisible(False)
 
         self._reasoning_toggle.clicked.connect(self._toggle_reasoning)
@@ -317,14 +290,16 @@ class ChatBubble(QFrame):
 
     def _setup_actions(self, parent_layout):
         self._actions_added = True
-        btn_style = (
-            "QPushButton { background: transparent; border: 1px solid #e0e0e0;"
-            "  border-radius: 3px; padding: 3px 10px; font-size: 11px; color: #888; }"
-            "QPushButton:hover { background: #f0f0f0; color: #333; border-color: #bbb; }"
-        )
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
         row.addStretch()
+
+        def _action_btn(label: str) -> QPushButton:
+            b = QPushButton(label)
+            b.setProperty("role", "action")
+            b.setCursor(Qt.PointingHandCursor)
+            return b
 
         def _make_handler(signal):
             return lambda: signal.emit(self._text)
@@ -335,30 +310,25 @@ class ChatBubble(QFrame):
         def _make_regenerate_handler():
             return lambda: self.regenerate_clicked.emit(self)
 
-        btn = QPushButton(f"🔄 {tr('ai_regenerate')}")
-        btn.setStyleSheet(btn_style)
+        btn = _action_btn(f"🔄 {tr('ai_regenerate')}")
         btn.clicked.connect(_make_regenerate_handler())
         row.addWidget(btn)
 
-        btn = QPushButton(tr("ai_insert"))
-        btn.setStyleSheet(btn_style)
+        btn = _action_btn(tr("ai_insert"))
         btn.clicked.connect(_make_handler(self.insert_clicked))
         row.addWidget(btn)
 
-        btn = QPushButton(tr("ai_new_tab"))
-        btn.setStyleSheet(btn_style)
+        btn = _action_btn(tr("ai_new_tab"))
         btn.clicked.connect(_make_handler(self.new_tab_clicked))
         row.addWidget(btn)
 
         if self.has_code_blocks():
             code_text = "\n\n".join(self._get_code_blocks())
-            btn = QPushButton(tr("ai_copy_code"))
-            btn.setStyleSheet(btn_style)
+            btn = _action_btn(tr("ai_copy_code"))
             btn.clicked.connect(_make_code_handler(code_text))
             row.addWidget(btn)
 
-        btn = QPushButton(tr("ai_copy"))
-        btn.setStyleSheet(btn_style)
+        btn = _action_btn(tr("ai_copy"))
         btn.clicked.connect(_make_handler(self.copy_clicked))
         row.addWidget(btn)
 
@@ -415,6 +385,7 @@ class AIStreamWorker(QThread):
 class AIPanel(QWidget):
     insert_requested = Signal(str)
     new_tab_requested = Signal(str)
+    quick_action_requested = Signal(str)
 
     MAX_CONVERSATION_TURNS = 20
 
@@ -440,9 +411,8 @@ class AIPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        self._build_conversation_toolbar(layout)
         self._build_prompt_selector(layout)
-        self._build_prompt_editor(layout)
+        self._build_conversation_toolbar(layout)
         self._build_history_panel(layout)
         self._build_message_area(layout)
         self._build_context_preview(layout)
@@ -453,76 +423,51 @@ class AIPanel(QWidget):
 
     def _build_conversation_toolbar(self, parent):
         bar = QFrame()
-        bar.setStyleSheet("QFrame { background: #f8f9fa; border-bottom: 1px solid #e0e0e0; }")
+        bar.setObjectName("AiToolbar")
         bl = QHBoxLayout(bar)
-        bl.setContentsMargins(6, 4, 6, 4)
-        bl.setSpacing(4)
+        bl.setContentsMargins(8, 6, 8, 6)
+        bl.setSpacing(6)
 
         self._new_chat_btn = QPushButton(f"+ {tr('ai_new_chat')}")
         self._new_chat_btn.setToolTip(tr("ai_tip_new_chat"))
-        self._new_chat_btn.setStyleSheet(
-            "QPushButton { background: #1a73e8; color: #fff; border: none; "
-            "border-radius: 4px; padding: 5px 12px; font-size: 11px; font-weight: bold; }"
-            "QPushButton:hover { background: #1557b0; }"
-        )
+        self._new_chat_btn.setProperty("role", "accent")
+        self._new_chat_btn.setCursor(Qt.PointingHandCursor)
         self._new_chat_btn.clicked.connect(self._start_new_conversation)
 
         self._history_btn = QPushButton(tr("ai_history"))
         self._history_btn.setToolTip(tr("ai_tip_history"))
         self._history_btn.setCheckable(True)
-        self._history_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid #d0d0d0; "
-            "border-radius: 4px; padding: 5px 12px; font-size: 11px; color: #555; }"
-            "QPushButton:hover { background: #e8e8e8; }"
-            "QPushButton:checked { background: #e8f0fe; border-color: #1a73e8; color: #1a73e8; }"
-        )
+        self._history_btn.setProperty("role", "outline")
+        self._history_btn.setCursor(Qt.PointingHandCursor)
         self._history_btn.toggled.connect(self._toggle_history)
 
         self._export_btn = QPushButton(f"📥 {tr('ai_export')}")
         self._export_btn.setToolTip(tr("ai_tip_export"))
-        self._export_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid #d0d0d0; "
-            "border-radius: 4px; padding: 5px 10px; font-size: 10px; color: #555; }"
-            "QPushButton:hover { background: #e8e8e8; }"
-        )
+        self._export_btn.setProperty("role", "ghost")
+        self._export_btn.setCursor(Qt.PointingHandCursor)
         self._export_btn.clicked.connect(self._export_conversation)
-
-        self._delete_all_btn = QPushButton(tr("ai_delete_all"))
-        self._delete_all_btn.setToolTip(tr("ai_tip_delete_all"))
-        self._delete_all_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: none; "
-            "font-size: 10px; color: #999; padding: 4px 8px; }"
-            "QPushButton:hover { color: #e53935; }"
-        )
-        self._delete_all_btn.clicked.connect(self._delete_all_conversations)
 
         bl.addWidget(self._new_chat_btn)
         bl.addWidget(self._history_btn)
         bl.addStretch()
         bl.addWidget(self._export_btn)
-        bl.addWidget(self._delete_all_btn)
         parent.addWidget(bar)
 
     def _build_prompt_selector(self, parent):
         row = QHBoxLayout()
-        row.setContentsMargins(6, 2, 6, 2)
+        row.setContentsMargins(8, 6, 8, 2)
+        row.setSpacing(6)
 
         self._prompt_combo = QComboBox()
+        self._prompt_combo.setObjectName("PromptCombo")
         self._refresh_prompt_combo()
-        self._prompt_combo.setStyleSheet(
-            "QComboBox { background: #f5f5f5; border: 1px solid #e0e0e0; "
-            "border-radius: 4px; padding: 4px 8px; font-size: 11px; color: #666; }"
-            "QComboBox:hover { border-color: #bbb; }"
-        )
         self._prompt_combo.currentIndexChanged.connect(self._on_prompt_index_changed)
         row.addWidget(self._prompt_combo, 1)
 
-        self._manage_presets_btn = QPushButton(f"📂 {tr('ai_manage_presets')}")
-        self._manage_presets_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid #ddd; "
-            "border-radius: 3px; padding: 3px 8px; font-size: 10px; color: #888; }"
-            "QPushButton:hover { background: #e8e8e8; color: #333; }"
-        )
+        self._manage_presets_btn = QPushButton(f"⚙ {tr('ai_manage_presets')}")
+        self._manage_presets_btn.setToolTip(tr("prompt_mgr_title"))
+        self._manage_presets_btn.setProperty("role", "ghost")
+        self._manage_presets_btn.setCursor(Qt.PointingHandCursor)
         self._manage_presets_btn.clicked.connect(self._show_prompt_manager)
         row.addWidget(self._manage_presets_btn)
         parent.addLayout(row)
@@ -611,24 +556,15 @@ class AIPanel(QWidget):
 
         self._pm_search = QLineEdit()
         self._pm_search.setPlaceholderText(f"🔍 {tr('prompt_mgr_search')}")
-        self._pm_search.setStyleSheet(
-            "QLineEdit { border: 1px solid #ddd; border-radius: 4px; "
-            "padding: 4px 8px; font-size: 12px; }"
-        )
         toolbar.addWidget(self._pm_search, 1)
 
         self._pm_cat_filter = QComboBox()
         self._pm_cat_filter.addItem(tr("prompt_mgr_all"))
         for cat in prompt_manager.get_categories():
             self._pm_cat_filter.addItem(cat)
-        self._pm_cat_filter.setStyleSheet(
-            "QComboBox { border: 1px solid #ddd; border-radius: 4px; "
-            "padding: 4px 8px; font-size: 11px; }"
-        )
         toolbar.addWidget(self._pm_cat_filter)
 
         self._pm_fav_only = QCheckBox(f"⭐ {tr('prompt_mgr_fav_only')}")
-        self._pm_fav_only.setStyleSheet("font-size: 11px;")
         toolbar.addWidget(self._pm_fav_only)
 
         main_layout.addLayout(toolbar)
@@ -649,40 +585,26 @@ class AIPanel(QWidget):
         left_layout.setContentsMargins(0, 0, 0, 0)
 
         self._pm_list = QListWidget()
-        self._pm_list.setStyleSheet(
-            "QListWidget { border: 1px solid #e0e0e0; border-radius: 4px; "
-            "font-size: 12px; }"
-            "QListWidget::item { padding: 6px 10px; border-bottom: 1px solid #f0f0f0; }"
-            "QListWidget::item:hover { background: #e8f0fe; }"
-            "QListWidget::item:selected { background: #d0e4f7; }"
-        )
+        self._pm_list.setObjectName("PromptList")
         left_layout.addWidget(self._pm_list, 1)
 
         left_buttons = QHBoxLayout()
+        left_buttons.setSpacing(6)
         new_btn = QPushButton(f"➕ {tr('prompt_mgr_new')}")
-        new_btn.setStyleSheet(
-            "QPushButton { background: #1a73e8; color: #fff; border: none; "
-            "border-radius: 3px; padding: 4px 12px; font-size: 11px; }"
-            "QPushButton:hover { background: #1557b0; }"
-        )
+        new_btn.setProperty("role", "accent")
+        new_btn.setCursor(Qt.PointingHandCursor)
         new_btn.clicked.connect(lambda: self._pm_new_prompt(dialog))
         left_buttons.addWidget(new_btn)
 
         import_btn = QPushButton(f"📥 {tr('prompt_mgr_import')}")
-        import_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid #ddd; "
-            "border-radius: 3px; padding: 4px 12px; font-size: 11px; color: #555; }"
-            "QPushButton:hover { background: #e8e8e8; }"
-        )
+        import_btn.setProperty("role", "outline")
+        import_btn.setCursor(Qt.PointingHandCursor)
         import_btn.clicked.connect(lambda: self._pm_import(dialog))
         left_buttons.addWidget(import_btn)
 
         export_btn = QPushButton(f"📤 {tr('prompt_mgr_export')}")
-        export_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid #ddd; "
-            "border-radius: 3px; padding: 4px 12px; font-size: 11px; color: #555; }"
-            "QPushButton:hover { background: #e8e8e8; }"
-        )
+        export_btn.setProperty("role", "outline")
+        export_btn.setCursor(Qt.PointingHandCursor)
         export_btn.clicked.connect(lambda: self._pm_export(dialog))
         left_buttons.addWidget(export_btn)
 
@@ -720,12 +642,9 @@ class AIPanel(QWidget):
         right_layout.addLayout(form)
 
         self._pm_content = QPlainTextEdit()
+        self._pm_content.setObjectName("PromptContent")
         self._pm_content.setPlaceholderText(tr("prompt_mgr_content_ph"))
         self._pm_content.setFont(QFont("Consolas", 11))
-        self._pm_content.setStyleSheet(
-            "QPlainTextEdit { border: 1px solid #ddd; border-radius: 4px; "
-            "padding: 6px; background: #fafafa; }"
-        )
         right_layout.addWidget(QLabel(tr("prompt_mgr_content_label")), 0)
         right_layout.addWidget(self._pm_content, 1)
 
@@ -739,13 +658,9 @@ class AIPanel(QWidget):
         # ── 角色卡 ──
         self._pm_char_group = QGroupBox(f"🎭 {tr('prompt_mgr_char_group')}")
         char_group = self._pm_char_group
+        char_group.setObjectName("CharGroup")
         char_group.setCheckable(True)
         char_group.setChecked(False)
-        char_group.setStyleSheet(
-            "QGroupBox { font-size: 11px; color: #7c3aed; border: 1px solid #ddd; "
-            "border-radius: 4px; margin-top: 8px; padding-top: 14px; }"
-            "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }"
-        )
         char_layout = QFormLayout(char_group)
 
         self._pm_char_name = QLineEdit()
@@ -768,31 +683,22 @@ class AIPanel(QWidget):
         btn_row = QHBoxLayout()
 
         save_btn = QPushButton(f"💾 {tr('prompt_mgr_save')}")
-        save_btn.setStyleSheet(
-            "QPushButton { background: #1a73e8; color: #fff; border: none; "
-            "border-radius: 4px; padding: 6px 20px; font-size: 12px; font-weight: bold; }"
-            "QPushButton:hover { background: #1557b0; }"
-        )
+        save_btn.setProperty("role", "accent")
+        save_btn.setCursor(Qt.PointingHandCursor)
         save_btn.clicked.connect(lambda: self._pm_save(dialog))
         btn_row.addWidget(save_btn)
 
         self._pm_delete_btn = QPushButton(f"🗑 {tr('prompt_mgr_delete')}")
-        self._pm_delete_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid #e53935; "
-            "border-radius: 4px; padding: 6px 20px; font-size: 12px; color: #e53935; }"
-            "QPushButton:hover { background: #ffebee; }"
-        )
+        self._pm_delete_btn.setProperty("role", "danger")
+        self._pm_delete_btn.setCursor(Qt.PointingHandCursor)
         self._pm_delete_btn.clicked.connect(lambda: self._pm_delete(dialog))
         btn_row.addWidget(self._pm_delete_btn)
 
         btn_row.addStretch()
 
         close_btn = QPushButton(tr("prompt_mgr_close"))
-        close_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid #ddd; "
-            "border-radius: 4px; padding: 6px 20px; font-size: 12px; color: #888; }"
-            "QPushButton:hover { color: #333; }"
-        )
+        close_btn.setProperty("role", "outline")
+        close_btn.setCursor(Qt.PointingHandCursor)
         close_btn.clicked.connect(dialog.accept)
         btn_row.addWidget(close_btn)
 
@@ -1021,133 +927,61 @@ class AIPanel(QWidget):
         except Exception as e:
             QMessageBox.warning(dialog, tr("prompt_mgr_export_failed"), str(e))
 
-    def _build_prompt_editor(self, parent):
-        self._prompt_edit_frame = QFrame()
-        self._prompt_edit_frame.setStyleSheet(
-            "QFrame { background: #fafafe; border-bottom: 1px solid #e8e8e8; }"
-        )
-        pel = QVBoxLayout(self._prompt_edit_frame)
-        pel.setContentsMargins(8, 4, 8, 4)
-        pel.setSpacing(4)
-
-        header = QHBoxLayout()
-        toggle_btn = QPushButton(f"📝 {tr('ai_edit_prompt')}")
-        toggle_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: none; "
-            "font-size: 10px; color: #888; padding: 2px 4px; text-align: left; }"
-            "QPushButton:hover { color: #333; }"
-        )
-        toggle_btn.setCursor(Qt.PointingHandCursor)
-        toggle_btn.setCheckable(True)
-        header.addWidget(toggle_btn)
-        header.addStretch()
-        pel.addLayout(header)
-
-        self._prompt_edit = QPlainTextEdit()
-        self._prompt_edit.setPlaceholderText(tr("ai_prompt_placeholder"))
-        self._prompt_edit.setMaximumHeight(100)
-        self._prompt_edit.setFont(QFont("Microsoft YaHei", 10))
-        self._prompt_edit.setStyleSheet(
-            "QPlainTextEdit { border: 1px solid #ddd; border-radius: 4px; "
-            "padding: 6px; background: #fff; color: #333; }"
-        )
-        self._prompt_edit.setVisible(False)
-        pel.addWidget(self._prompt_edit)
-
-        self._prompt_btn_container = QWidget()
-        btn_row = QHBoxLayout(self._prompt_btn_container)
-        btn_row.setContentsMargins(0, 0, 0, 0)
-
-        save_prompt_btn = QPushButton(tr("ai_apply"))
-        save_prompt_btn.setStyleSheet(
-            "QPushButton { background: #1a73e8; color: #fff; border: none; "
-            "border-radius: 3px; padding: 3px 12px; font-size: 10px; }"
-            "QPushButton:hover { background: #1557b0; }"
-        )
-        save_prompt_btn.clicked.connect(self._apply_system_prompt_edit)
-
-        cancel_prompt_btn = QPushButton(tr("ai_cancel"))
-        cancel_prompt_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid #ddd; "
-            "border-radius: 3px; padding: 3px 12px; font-size: 10px; color: #888; }"
-            "QPushButton:hover { color: #333; }"
-        )
-        cancel_prompt_btn.clicked.connect(lambda: self._prompt_edit.setVisible(False))
-
-        btn_row.addStretch()
-        btn_row.addWidget(save_prompt_btn)
-        btn_row.addWidget(cancel_prompt_btn)
-        self._prompt_btn_container.setVisible(False)
-        pel.addWidget(self._prompt_btn_container)
-
-        toggle_btn.toggled.connect(self._toggle_prompt_editor)
-        parent.addWidget(self._prompt_edit_frame)
-
-    def _toggle_prompt_editor(self, checked: bool):
-        self._prompt_edit.setVisible(checked)
-        self._prompt_btn_container.setVisible(checked)
-        if checked:
-            current = self._current_system_prompt()
-            self._prompt_edit.setPlainText(current)
-            self._prompt_edit.setFocus()
-
-    def _apply_system_prompt_edit(self):
-        text = self._prompt_edit.toPlainText().strip()
-        if not text:
-            return
-        if self._conversation_messages and self._conversation_messages[0]["role"] == "system":
-            self._conversation_messages[0]["content"] = text
-        else:
-            self._conversation_messages.insert(0, {"role": "system", "content": text})
-        self._save_current_conversation()
-        self._prompt_edit.setVisible(False)
-
     def _build_history_panel(self, parent):
         self._history_search = QLineEdit()
+        self._history_search.setObjectName("HistorySearch")
         self._history_search.setPlaceholderText(f"🔍 {tr('ai_search_history')}")
-        self._history_search.setStyleSheet(
-            "QLineEdit { border: none; border-bottom: 1px solid #e0e0e0; "
-            "padding: 6px 10px; font-size: 11px; background: #fafafa; color: #888; }"
-        )
         self._history_search.setVisible(False)
         self._history_search.textChanged.connect(self._filter_history)
         parent.addWidget(self._history_search)
 
         self._history_list = QListWidget()
-        self._history_list.setStyleSheet(
-            "QListWidget { border: none; background: #fafafa; color: #333333; padding: 4px; }"
-            "QListWidget::item { padding: 8px 10px; border-bottom: 1px solid #eee; "
-            "border-radius: 4px; }"
-            "QListWidget::item:hover { background: #e8f0fe; }"
-            "QListWidget::item:selected { background: #d0e4f7; }"
-        )
+        self._history_list.setObjectName("HistoryList")
         self._history_list.setVisible(False)
         self._history_list.itemClicked.connect(self._on_history_item_clicked)
         self._history_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self._history_list.customContextMenuRequested.connect(self._on_history_context_menu)
-        parent.addWidget(self._history_list)
+        parent.addWidget(self._history_list, 1)
+
+        # 清空全部历史属于破坏性操作，收进历史面板底部，避免主工具栏过于拥挤
+        self._delete_all_btn = QPushButton(f"🗑 {tr('ai_delete_all')}")
+        self._delete_all_btn.setToolTip(tr("ai_tip_delete_all"))
+        self._delete_all_btn.setProperty("role", "link")
+        self._delete_all_btn.setCursor(Qt.PointingHandCursor)
+        self._delete_all_btn.clicked.connect(self._delete_all_conversations)
+        self._delete_all_btn.setVisible(False)
+        parent.addWidget(self._delete_all_btn)
 
     def _build_message_area(self, parent):
         self._welcome = QFrame()
+        self._welcome.setObjectName("WelcomePanel")
         wl = QVBoxLayout(self._welcome)
-        wl.setContentsMargins(16, 20, 16, 20)
+        wl.setContentsMargins(18, 24, 18, 20)
+        wl.setSpacing(8)
         t = QLabel(tr("ai_welcome_title"))
-        t.setFont(QFont("Microsoft YaHei", 14))
+        t.setProperty("role", "welcomeTitle")
         t.setAlignment(Qt.AlignCenter)
         wl.addWidget(t)
         d = QLabel(tr("ai_welcome_desc"))
-        d.setFont(QFont("Microsoft YaHei", 10))
-        d.setStyleSheet("color:#999;padding-top:8px;")
+        d.setProperty("role", "welcomeDesc")
         d.setAlignment(Qt.AlignCenter)
         d.setWordWrap(True)
         wl.addWidget(d)
+        wl.addSpacing(10)
+
+        # 快捷动作芯片：与主工具栏共享同一套 AI 动作，降低新用户上手成本
+        wl.addWidget(self._build_welcome_quick_actions())
+        wl.addStretch()
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._msg_container = QWidget()
+        self._msg_container.setObjectName("MessageContainer")
         self._msg_layout = QVBoxLayout(self._msg_container)
         self._msg_layout.setAlignment(Qt.AlignTop)
+        self._msg_layout.setContentsMargins(8, 8, 8, 8)
+        self._msg_layout.setSpacing(6)
         self._msg_layout.addStretch()
         self._scroll.setWidget(self._msg_container)
 
@@ -1158,12 +992,35 @@ class AIPanel(QWidget):
         cs.addWidget(self._scroll, 1)
         parent.addWidget(self._chat_stack, 1)
 
+    def _build_welcome_quick_actions(self):
+        box = QWidget()
+        grid = QVBoxLayout(box)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(8)
+        chips = [
+            ("✍", "menu_ai_continue", "continue_writing"),
+            ("✨", "menu_ai_polish", "polish"),
+            ("🌐", "menu_ai_translate", "translate"),
+            ("📋", "menu_ai_summarize", "summarize"),
+        ]
+        for row_start in range(0, len(chips), 2):
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            row.addStretch()
+            for icon, key, action in chips[row_start:row_start + 2]:
+                btn = QPushButton(f"{icon} {tr(key)}")
+                btn.setProperty("role", "chip")
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.setToolTip(tr("ai_welcome_desc"))
+                btn.clicked.connect(lambda checked=False, a=action: self.quick_action_requested.emit(a))
+                row.addWidget(btn)
+            row.addStretch()
+            grid.addLayout(row)
+        return box
+
     def _build_context_preview(self, parent):
         self._context_label = QLabel()
-        self._context_label.setStyleSheet(
-            "QLabel { color: #9c27b0; font-size: 10px; padding: 2px 12px; "
-            "background: #faf5ff; border-bottom: 1px solid #e8d5f0; }"
-        )
+        self._context_label.setObjectName("ContextLabel")
         self._context_label.setVisible(False)
         parent.addWidget(self._context_label)
 
@@ -1182,57 +1039,50 @@ class AIPanel(QWidget):
 
     def _build_token_summary(self, parent):
         self._token_summary_label = QLabel()
-        self._token_summary_label.setStyleSheet(
-            "QLabel { color: #aaa; font-size: 10px; padding: 2px 12px; "
-            "background: #fafafa; border-top: 1px solid #f0f0f0; }"
-        )
+        self._token_summary_label.setObjectName("TokenSummaryLabel")
         self._token_summary_label.setVisible(False)
         parent.addWidget(self._token_summary_label)
 
     def _build_input_area(self, parent):
         input_frame = QFrame()
-        input_frame.setFrameShape(QFrame.StyledPanel)
+        input_frame.setObjectName("InputBar")
         il = QHBoxLayout(input_frame)
-        il.setContentsMargins(8, 6, 8, 6)
+        il.setContentsMargins(8, 8, 8, 8)
         il.setSpacing(6)
 
         self._input = QTextEdit()
         self._input.setPlaceholderText(tr("ai_input_placeholder"))
-        self._input.setMaximumHeight(80)
+        self._input.setMaximumHeight(84)
         self._input.setAcceptRichText(False)
-        self._input.setFont(QFont("Microsoft YaHei", 11))
         self._input.installEventFilter(self)
         il.addWidget(self._input)
 
         bl = QVBoxLayout()
-        bl.setSpacing(2)
+        bl.setSpacing(4)
 
         self._send_btn = QPushButton(tr("ai_send"))
         self._send_btn.setToolTip(tr("ai_tip_send"))
-        self._send_btn.setFixedSize(52, 32)
+        self._send_btn.setFixedSize(54, 32)
+        self._send_btn.setProperty("role", "accent")
+        self._send_btn.setCursor(Qt.PointingHandCursor)
         self._send_btn.clicked.connect(self._send)
-        self._send_btn.setStyleSheet(
-            "QPushButton{background:#1a73e8;color:#fff;border:none;border-radius:4px;font-size:11px;}"
-            "QPushButton:hover{background:#1557b0;}")
         bl.addWidget(self._send_btn)
 
         self._stop_btn = QPushButton(f"■ {tr('ai_stop')}")
         self._stop_btn.setToolTip(tr("ai_tip_stop"))
-        self._stop_btn.setFixedSize(52, 32)
+        self._stop_btn.setFixedSize(54, 32)
         self._stop_btn.setVisible(False)
+        self._stop_btn.setProperty("role", "danger")
+        self._stop_btn.setCursor(Qt.PointingHandCursor)
         self._stop_btn.clicked.connect(self._stop_generation)
-        self._stop_btn.setStyleSheet(
-            "QPushButton{background:#e53935;color:#fff;border:none;border-radius:4px;font-size:10px;font-weight:bold;}"
-            "QPushButton:hover{background:#c62828;}")
         bl.addWidget(self._stop_btn)
 
         self._clear_btn = QPushButton(tr("ai_clear"))
         self._clear_btn.setToolTip(tr("ai_tip_clear"))
-        self._clear_btn.setFixedSize(52, 22)
+        self._clear_btn.setFixedSize(54, 24)
+        self._clear_btn.setProperty("role", "ghost")
+        self._clear_btn.setCursor(Qt.PointingHandCursor)
         self._clear_btn.clicked.connect(lambda: self._clear() if self._confirm_clear() else None)
-        self._clear_btn.setStyleSheet(
-            "QPushButton{background:transparent;color:#999;border:none;font-size:10px;}"
-            "QPushButton:hover{color:#666;}")
         bl.addWidget(self._clear_btn)
         il.addLayout(bl)
         parent.addWidget(input_frame)
@@ -1245,7 +1095,7 @@ class AIPanel(QWidget):
         self._clear()
         self._current_conv_id = cm.new_id()
         self._history_btn.setChecked(False)
-        self._history_list.setVisible(False)
+        self._toggle_history(False)
 
     def _toggle_history(self, checked: bool):
         self._showing_history = checked
@@ -1254,6 +1104,7 @@ class AIPanel(QWidget):
             self._history_search.clear()
         self._history_search.setVisible(checked)
         self._history_list.setVisible(checked)
+        self._delete_all_btn.setVisible(checked)
         self._chat_stack.setVisible(not checked)
 
     def _filter_history(self, text: str):

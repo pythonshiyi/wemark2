@@ -455,6 +455,57 @@ class TestTabAndSettingsFixes:
         assert config_manager.get("template.custom_css") == "p{color:red}"
 
 
+class TestUIDesignSystem:
+    def test_stylesheets_define_design_roles(self):
+        from core.theme import get_stylesheet
+        light = get_stylesheet("light")
+        dark = get_stylesheet("dark")
+        assert light != dark
+        for sheet in (light, dark):
+            assert 'QPushButton[role="primary"]' in sheet
+            assert 'QPushButton[role="tool"]' in sheet
+            assert 'QLabel[role="bubbleUser"]' in sheet
+            assert "QToolBar#AppToolBar" in sheet
+            assert "QTabBar#DocTabBar" in sheet
+
+    def test_build_palette_matches_theme(self, qapp):
+        from core.theme import build_palette, colors
+        from PySide6.QtGui import QPalette, QColor
+        for theme in ("light", "dark"):
+            p = build_palette(theme)
+            assert p.color(QPalette.Window) == QColor(colors(theme)["bg"])
+            assert p.color(QPalette.WindowText) == QColor(colors(theme)["text"])
+
+    def test_settings_dialog_consolidated_to_four_tabs(self, qapp):
+        from PySide6.QtWidgets import QTabWidget
+        from ui.settings_dialog import SettingsDialog
+        dlg = SettingsDialog()
+        tabs = dlg.findChild(QTabWidget)
+        assert tabs is not None and tabs.count() == 4
+
+    def test_ai_welcome_quick_action_chips_emit(self, qapp):
+        from PySide6.QtWidgets import QPushButton
+        from ui.ai_panel import AIPanel
+        panel = AIPanel()
+        chips = [b for b in panel.findChildren(QPushButton) if b.property("role") == "chip"]
+        assert len(chips) == 4
+        received = []
+        panel.quick_action_requested.connect(received.append)
+        chips[0].click()
+        assert received == ["continue_writing"]
+
+    def test_export_dialog_options_no_duplicate_wechat(self, qapp):
+        from PySide6.QtWidgets import QPushButton
+        from ui.export_dialog import ExportDialog
+        dlg = ExportDialog(None, "# T\n\nhi", "default")
+        options = [b.text() for b in dlg.findChildren(QPushButton) if b.property("role") == "option"]
+        assert len(options) == 4
+        assert any("PDF" in t for t in options)
+        assert any("PNG" in t for t in options)
+        assert any("HTML" in t for t in options)
+        assert not any("公众号" in t for t in options)
+
+
 class TestMainWindowSettingsApply:
     @pytest.fixture
     def window(self, qapp, monkeypatch):
@@ -530,3 +581,10 @@ class TestMainWindowSettingsApply:
         window._open_path(str(p))
         assert "中文内容" in window._editor.get_markdown()
         assert window._tab_manager.get_current_tab().is_modified() is False
+
+    def test_outline_tabified_with_ai_dock(self, window):
+        window.show()
+        window._outline_dock.setVisible(True)
+        window._outline_dock.raise_()
+        tabified = window.tabifiedDockWidgets(window._ai_dock)
+        assert window._outline_dock in tabified

@@ -549,11 +549,6 @@ class Editor(QTextEdit):
         cr = self.cursorRect(cursor_at)
         global_pos = self.viewport().mapToGlobal(cr.bottomLeft())
         menu = QMenu(self)
-        menu.setStyleSheet(
-            "QMenu { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 4px; }"
-            "QMenu::item { padding: 6px 20px; border-radius: 4px; font-size: 13px; }"
-            "QMenu::item:selected { background: #e8f0fe; color: #1a73e8; }"
-        )
         actions = [
             ("H1  一级标题", lambda: self._replace_slash("# ")),
             ("H2  二级标题", lambda: self._replace_slash("## ")),

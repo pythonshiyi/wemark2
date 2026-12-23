@@ -73,6 +73,8 @@ class Preview(QWidget):
         self._current_template = _cfg.get("template.last_used", "default")
         self._scroll_pct = 0.0
         self._restore_scroll = False
+        self._last_html = None
+        self._last_base_path = None
         self._webview.loadFinished.connect(self._on_page_loaded)
         self._webview.setHtml(self._full_page_html(""))
 
@@ -95,15 +97,21 @@ class Preview(QWidget):
     def _apply_theme_css(self, html: str) -> str:
         if _cfg.get("theme", "light") != "dark":
             return html
+        # 模板样式多为内联 color/background，必须用 !important 才能在暗色预览中覆盖
         dark_css = (
             "<style>"
-            "body{background:#1e1e2e;color:#cdd6f4 !important;}"
+            "html,body{background:#1e1e2e !important;}"
+            "body,p,li,td,th,span,strong,em,del,figcaption,caption,div{color:#cdd6f4 !important;}"
             "h1,h2,h3,h4,h5,h6{color:#89b4fa !important;}"
             "a{color:#89b4fa !important;}"
-            "code,pre{background:#313244 !important;color:#cdd6f4 !important;}"
-            "blockquote{background:#2a2a3c !important;border-left-color:#89b4fa !important;}"
+            "code{background:#313244 !important;color:#cdd6f4 !important;}"
+            "pre,pre code{background:#2a2a3c !important;color:#cdd6f4 !important;}"
+            "blockquote{background:#2a2a3c !important;color:#bac2de !important;border-left-color:#89b4fa !important;}"
+            "hr{border-color:#45475a !important;}"
+            "table{background:#1e1e2e !important;}"
             "table tr{background:#1e1e2e !important;}"
-            "table tr:nth-child(even){background:#2a2a3c !important;}"
+            "table tr:nth-child(even){background:#262637 !important;}"
+            "table th{background:#2a2a3c !important;color:#cdd6f4 !important;}"
             "table td,table th{border-color:#45475a !important;}"
             ".mermaid{background:#2a2a3c !important;}"
             "img{opacity:0.9;}"
@@ -117,16 +125,37 @@ class Preview(QWidget):
         html = render_full_page(markdown, self._current_template, base_path)
         self.display_html(html, base_path)
 
-    def display_html(self, html: str, base_path: str = None):
-        html = self._apply_theme_css(html)
+    @staticmethod
+    def _resolve_base_dir(base_path: str = None) -> str:
         if base_path:
             base_dir = base_path if os.path.isdir(base_path) else os.path.dirname(base_path)
-            if not base_dir:
-                base_dir = str(Path.home() / ".wemark2")
-        else:
-            base_dir = str(Path.home() / ".wemark2")
+            if base_dir:
+                return base_dir
+        return str(Path.home() / ".wemark2")
+
+    @staticmethod
+    def _with_bridge_script(html: str) -> str:
+        """注入 Qt WebChannel 客户端脚本，滚动同步依赖它在页面内创建 QWebChannel。"""
+        tag = '<script src="qrc:///qtwebchannel/qwebchannel.js"></script>'
+        if "qwebchannel.js" in html or "</head>" not in html:
+            return html
+        return html.replace("</head>", tag + "</head>", 1)
+
+    def _load_page(self, html: str, base_path: str = None):
         self._restore_scroll = self._scroll_pct > 0
-        self._webview.setHtml(html, QUrl.fromLocalFile(base_dir))
+        page_html = self._with_bridge_script(self._apply_theme_css(html))
+        self._webview.setHtml(page_html, QUrl.fromLocalFile(self._resolve_base_dir(base_path)))
+
+    def display_html(self, html: str, base_path: str = None):
+        self._last_html = html
+        self._last_base_path = base_path
+        self._load_page(html, base_path)
+
+    def apply_theme(self):
+        """亮/暗主题切换时立即重载当前预览内容。"""
+        if self._last_html is None:
+            return
+        self._load_page(self._last_html, self._last_base_path)
 
     def capture_to_clipboard(self, markdown: str, template_name: str = None,
                              base_path: str = None):

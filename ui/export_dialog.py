@@ -8,20 +8,21 @@ from PySide6.QtWidgets import (
 
 from core.config import config_manager
 from core.i18n import tr
-from core.renderer import build_wechat_html, render_html, build_export_html
+from core.renderer import render_html, build_export_html
 from ui.upload_worker import ImageUploadWorker
 
 
 class ExportDialog(QDialog):
+    """导出中心：统一承载 PDF / 长图 / 图片复制 / HTML 源码复制。
+
+    「复制到微信公众号」是主工具栏的主操作，这里不再重复放置。
+    """
+
     def __init__(self, parent, markdown: str, template: str, base_path: str = None):
         super().__init__(parent)
+        self.setObjectName("ExportDialog")
         self.setWindowTitle(f"📦 {tr('export_title')}")
-        self.setMinimumWidth(420)
-        self.setStyleSheet(
-            "QDialog{background:#fff;}"
-            "QPushButton{padding:10px 20px;font-size:13px;border-radius:6px;"
-            "text-align:left;}"
-        )
+        self.setMinimumWidth(440)
 
         self._markdown = markdown
         self._template = template
@@ -32,56 +33,48 @@ class ExportDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.setSpacing(8)
-        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setContentsMargins(22, 18, 22, 18)
 
-        layout.addWidget(QLabel(tr("export_select"), styleSheet="font-weight:bold;color:#555;font-size:13px;"))
+        title = QLabel(tr("export_select"))
+        title.setProperty("role", "dialogTitle")
+        layout.addWidget(title)
 
         from core import image_hosting
         self._upload_cb = QCheckBox(tr("export_upload_images"))
-        self._upload_cb.setChecked(image_hosting.is_enabled() and config_manager.get("image_host.auto_upload_on_export", True))
+        self._upload_cb.setChecked(
+            image_hosting.is_enabled()
+            and config_manager.get("image_host.auto_upload_on_export", True))
         self._upload_cb.setEnabled(image_hosting.is_enabled())
-        self._upload_cb.setStyleSheet("QCheckBox{font-size:12px;color:#666;}")
         layout.addWidget(self._upload_cb)
+        layout.addSpacing(4)
 
-        btn_style = "QPushButton{background:#f8f9fa;border:1px solid #e0e0e0;}"
-        btn_style += "QPushButton:hover{background:#e8f0fe;border-color:#1a73e8;}"
+        self._add_option(layout, f"📄 {tr('export_pdf_btn')}",
+                         lambda: self._export("pdf"))
+        self._add_option(layout, f"🖼 {tr('export_image_btn')}",
+                         lambda: self._export("image"))
+        self._add_option(layout, f"📋 {tr('btn_copy_image')}",
+                         self._copy_image_to_clipboard)
+        self._add_option(layout, f"📝 {tr('export_html_btn')}",
+                         self._copy_html)
 
-        btn_pdf = QPushButton(f"📄 {tr('export_pdf_btn')}")
-        btn_pdf.setStyleSheet(btn_style)
-        btn_pdf.clicked.connect(lambda: self._export("pdf"))
-        layout.addWidget(btn_pdf)
-
-        btn_img = QPushButton(f"🖼 {tr('export_image_btn')}")
-        btn_img.setStyleSheet(btn_style)
-        btn_img.clicked.connect(lambda: self._export("image"))
-        layout.addWidget(btn_img)
-
-        btn_wx = QPushButton(f"📋 {tr('export_wechat_btn')}")
-        btn_wx.setStyleSheet(
-            "QPushButton{background:#07C160;color:white;font-weight:bold;}"
-            "QPushButton:hover{background:#06AD56;}"
-        )
-        btn_wx.clicked.connect(self._copy_wechat)
-        layout.addWidget(btn_wx)
-
-        btn_html = QPushButton(f"📝 {tr('export_html_btn')}")
-        btn_html.setStyleSheet(btn_style)
-        btn_html.clicked.connect(self._copy_html)
-        layout.addWidget(btn_html)
-
-        self._progress = QProgressBar(visible=False,
-            styleSheet="QProgressBar{border:1px solid #e0e0e0;border-radius:4px;"
-                       "text-align:center;font-size:10px;height:18px;}"
-                       "QProgressBar::chunk{background:#1a73e8;border-radius:3px;}")
+        self._progress = QProgressBar()
+        self._progress.setVisible(False)
         layout.addWidget(self._progress)
-
         layout.addStretch()
 
         btn_close = QPushButton(tr("export_close"))
-        btn_close.setStyleSheet("QPushButton{background:transparent;color:#999;border:none;}"
-                                "QPushButton:hover{color:#333;}")
+        btn_close.setProperty("role", "ghost")
+        btn_close.setCursor(self.cursor())
         btn_close.clicked.connect(self.close)
         layout.addWidget(btn_close)
+
+    @staticmethod
+    def _add_option(layout, label: str, slot):
+        btn = QPushButton(label)
+        btn.setProperty("role", "option")
+        btn.clicked.connect(slot)
+        layout.addWidget(btn)
+        return btn
 
     def _export(self, fmt: str):
         if self._exporting:
@@ -166,17 +159,17 @@ class ExportDialog(QDialog):
         self._exporting = False
         QMessageBox.warning(self, tr("export_failed"), tr("export_failed_msg").format(err))
 
-    def _copy_wechat(self):
-        html = build_wechat_html(self._markdown, self._template, base_path=self._base_path)
-        if self._upload_cb.isChecked():
-            self._start_upload(html, self._finish_copy_wechat)
-        else:
-            self._finish_copy_wechat(html)
-
-    def _finish_copy_wechat(self, html: str):
-        from core.clipboard import copy_rich_text
-        copy_rich_text(html, self._base_path)
-        QMessageBox.information(self, tr("copy_done"), tr("copy_wechat_done"))
+    def _copy_image_to_clipboard(self):
+        parent = self.parent()
+        if parent is not None and hasattr(parent, "_copy_preview_image"):
+            parent._copy_preview_image()
+            QMessageBox.information(self, tr("copy_done"), tr("status_copied_image"))
+            return
+        # 独立使用（例如测试）时回退为本地渲染
+        from ui.preview import Preview
+        preview = Preview()
+        preview.capture_to_clipboard(self._markdown, self._template, self._base_path)
+        QMessageBox.information(self, tr("copy_done"), tr("status_copied_image"))
 
     def _copy_html(self):
         if self._upload_cb.isChecked():

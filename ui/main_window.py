@@ -4,10 +4,10 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QToolBar,
+    QMainWindow, QWidget, QVBoxLayout, QToolBar,
     QStatusBar, QPushButton, QLabel,
     QFileDialog, QMessageBox, QApplication, QProgressBar,
-    QDockWidget,
+    QDockWidget, QSizePolicy,
 )
 from PySide6.QtGui import QAction, QShortcut, QKeySequence
 
@@ -16,7 +16,7 @@ from core.renderer import build_wechat_html
 from core.clipboard import copy_rich_text
 from core.config import config_manager
 from core.logger import get_logger
-from core.theme import DARK_STYLE, LIGHT_STYLE
+from core.theme import build_palette, get_stylesheet
 from core.ai_client import ai_client
 
 from ui.editor import Editor
@@ -74,27 +74,25 @@ class MainWindow(QMainWindow):
         main_layout.setSpacing(0)
 
         toolbar = QToolBar()
+        toolbar.setObjectName("AppToolBar")
         toolbar.setMovable(False)
         toolbar.setFloatable(False)
         self.addToolBar(toolbar)
 
-        tbw = QWidget()
-        tbly = QHBoxLayout(tbw)
-        tbly.setContentsMargins(12, 6, 12, 6)
-        tbly.setSpacing(10)
-
-        self._template_label = QLabel(tr("template_label"), styleSheet="color:#777;font-size:13px;")
-        tbly.addWidget(self._template_label)
+        # ── 模板选择 ──
+        self._template_label = QLabel(tr("template_label"))
+        self._template_label.setProperty("role", "muted")
+        toolbar.addWidget(self._template_label)
         self._template_selector = TemplateSelector()
-        tbly.addWidget(self._template_selector)
-        tbly.addStretch()
+        toolbar.addWidget(self._template_selector)
+        toolbar.addSeparator()
 
-        # Markdown 格式工具栏
+        # ── Markdown 格式工具栏（紧凑图标按钮） ──
         md_actions = [
-            ("B", tr("toolbar_bold"), lambda: self._editor_act("apply_bold"), "font-weight:bold;"),
-            ("I", tr("toolbar_italic"), lambda: self._editor_act("apply_italic"), "font-style:italic;"),
-            ("S", tr("toolbar_strikethrough"), lambda: self._editor_act("apply_strikethrough"), "text-decoration:line-through;"),
-            ("`", tr("toolbar_code"), lambda: self._editor_act("apply_code"), "font-family:Consolas;"),
+            ("B", tr("toolbar_bold"), lambda: self._editor_act("apply_bold"), "bold"),
+            ("I", tr("toolbar_italic"), lambda: self._editor_act("apply_italic"), "italic"),
+            ("S", tr("toolbar_strikethrough"), lambda: self._editor_act("apply_strikethrough"), "strike"),
+            ("`", tr("toolbar_code"), lambda: self._editor_act("apply_code"), "mono"),
             ("H1", tr("toolbar_heading1"), lambda: self._editor_act("apply_heading", 1), ""),
             ("H2", tr("toolbar_heading2"), lambda: self._editor_act("apply_heading", 2), ""),
             ("H3", tr("toolbar_heading3"), lambda: self._editor_act("apply_heading", 3), ""),
@@ -103,73 +101,65 @@ class MainWindow(QMainWindow):
             ("1.", tr("toolbar_olist"), lambda: self._editor_act("apply_list", True), ""),
             ("🔗", tr("toolbar_link"), lambda: self._editor_act("apply_link"), ""),
             ("◇", tr("toolbar_code_block"), lambda: self._editor_act("apply_code_block"), ""),
-            ("🖼", tr("toolbar_image"), lambda: self._editor_act("apply_image"), "font-size:14px;"),
+            ("🖼", tr("toolbar_image"), lambda: self._editor_act("apply_image"), ""),
             ("⊞", tr("toolbar_table"), lambda: self._editor_act("apply_table"), ""),
             ("—", tr("toolbar_hr"), lambda: self._editor_act("apply_hr"), ""),
-            ("≡", tr("toolbar_format"), lambda: self._editor_act("format_markdown"), "font-weight:bold;"),
+            ("≡", tr("toolbar_format"), lambda: self._editor_act("format_markdown"), "bold"),
         ]
-        self._md_buttons = []
-        for label, tip, slot, extra in md_actions:
+        for idx, (label, tip, slot, font_kind) in enumerate(md_actions):
             btn = QPushButton(label)
             btn.setToolTip(tip)
-            btn.setStyleSheet(self._md_button_style(extra))
+            btn.setProperty("role", "tool")
+            btn.setCursor(Qt.PointingHandCursor)
+            font = btn.font()
+            if font_kind == "bold":
+                font.setBold(True)
+            elif font_kind == "italic":
+                font.setItalic(True)
+            elif font_kind == "strike":
+                font.setStrikeOut(True)
+            elif font_kind == "mono":
+                font.setFamily("Consolas")
+            btn.setFont(font)
             btn.clicked.connect(slot)
-            tbly.addWidget(btn)
-            self._md_buttons.append((btn, extra))
+            toolbar.addWidget(btn)
+            # 按「行内格式 / 标题 / 列表与引用 / 插入」分组
+            if idx in (3, 6, 10):
+                toolbar.addSeparator()
 
-        sep = QLabel("│", styleSheet="color:#ddd;padding:0 2px;")
-        tbly.addWidget(sep)
+        toolbar.addSeparator()
 
+        # ── AI 快捷动作 ──
         ai_actions = [
             ("✍", tr("toolbar_ai_continue"), "continue_writing"),
             ("✨", tr("toolbar_ai_polish"), "polish"),
             ("🌐", tr("toolbar_ai_translate"), "translate"),
             ("📋", tr("toolbar_ai_summarize"), "summarize"),
         ]
-        ai_style = (
-            "QPushButton{background:#f0e6ff;color:#7c3aed;border:1px solid #d4bfff;"
-            "border-radius:3px;padding:3px 8px;font-size:12px;min-width:24px;}"
-            "QPushButton:hover{background:#e0ccff;border-color:#b088e0;color:#5b21b6;}"
-        )
         for label, tip, action in ai_actions:
             btn = QPushButton(label)
             btn.setToolTip(tip)
-            btn.setStyleSheet(ai_style)
+            btn.setProperty("role", "ai")
+            btn.setCursor(Qt.PointingHandCursor)
             btn.clicked.connect(lambda checked=False, a=action: self._trigger_ai_action(a))
-            tbly.addWidget(btn)
+            toolbar.addWidget(btn)
 
-        tbly.addStretch()
+        # ── 右侧主操作：复制公众号、导出中心 ──
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        toolbar.addWidget(spacer)
 
-        btn_base = (
-            "QPushButton{font-weight:bold;padding:6px 14px;border-radius:4px;"
-            "font-size:12px;}"
-        )
         self._copy_wx_btn = QPushButton(f"📋 {tr('btn_copy_wechat')}")
-        self._copy_wx_btn.setStyleSheet(
-            btn_base
-            + "QPushButton{background-color:#07C160;color:#fff;border:none;}"
-            "QPushButton:hover{background-color:#06AD56;}")
+        self._copy_wx_btn.setProperty("role", "primary")
         self._copy_wx_btn.setToolTip(tr("tip_copy_wechat"))
-        tbly.addWidget(self._copy_wx_btn)
-
-        self._copy_img_btn = QPushButton(f"🖼 {tr('btn_copy_image')}")
-        self._copy_img_btn.setStyleSheet(
-            btn_base
-            + "QPushButton{background-color:#e8f5e9;color:#2e7d32;"
-            "border:1px solid #a5d6a7;}"
-            "QPushButton:hover{background-color:#c8e6c9;}")
-        self._copy_img_btn.setToolTip(tr("tip_copy_image"))
-        tbly.addWidget(self._copy_img_btn)
+        self._copy_wx_btn.setCursor(Qt.PointingHandCursor)
+        toolbar.addWidget(self._copy_wx_btn)
 
         self._export_btn = QPushButton(f"📦 {tr('btn_export')}")
-        self._export_btn.setStyleSheet(
-            btn_base
-            + "QPushButton{background-color:#f0f0f0;color:#555;"
-            "border:1px solid #ddd;}"
-            "QPushButton:hover{background-color:#e0e0e0;color:#333;}")
+        self._export_btn.setProperty("role", "outline")
         self._export_btn.setToolTip(tr("tip_export"))
-        tbly.addWidget(self._export_btn)
-        toolbar.addWidget(tbw)
+        self._export_btn.setCursor(Qt.PointingHandCursor)
+        toolbar.addWidget(self._export_btn)
 
         self._shortcuts = [
             QShortcut(QKeySequence("Ctrl+Shift+E"), self, self._show_export),
@@ -196,6 +186,7 @@ class MainWindow(QMainWindow):
         self._ai_panel.set_context_getter(self._get_ai_context)
         self._ai_panel.insert_requested.connect(self._ai_insert)
         self._ai_panel.new_tab_requested.connect(self._ai_open_tab)
+        self._ai_panel.quick_action_requested.connect(self._trigger_ai_action)
         self._ai_dock = QDockWidget(tr("ai_tab"), self)
         self._ai_dock.setObjectName("ai_dock")
         self._ai_dock.setWidget(self._ai_panel)
@@ -209,45 +200,42 @@ class MainWindow(QMainWindow):
         self._outline_dock.setWidget(self._outline)
         self._outline_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.LeftDockWidgetArea, self._outline_dock)
+        # 大纲与 AI 面板共用左侧停靠区并以标签页切换，避免同时显示时互相挤压高度
+        self.tabifyDockWidget(self._ai_dock, self._outline_dock)
+        self._ai_dock.raise_()
         if not config_manager.get("outline_visible", False):
             self._outline_dock.hide()
 
         main_layout.addWidget(self._tab_manager)
 
         self._status_bar = QStatusBar()
-        self._status_bar.setStyleSheet(
-            "QStatusBar{background:#f8f9fa;border-top:1px solid #e0e0e0;}"
-            "QStatusBar::item{border:none;}"
-        )
         self.setStatusBar(self._status_bar)
 
         self._word_label = QLabel("")
-        self._word_label.setStyleSheet("color:#888;font-size:11px;padding:0 8px;")
+        self._word_label.setObjectName("WordCountLabel")
         self._status_bar.addPermanentWidget(self._word_label)
 
-        self._cursor_label = QLabel("", styleSheet="color:#aaa;font-size:11px;padding:0 8px;")
+        self._cursor_label = QLabel("")
+        self._cursor_label.setObjectName("CursorLabel")
         self._status_bar.addPermanentWidget(self._cursor_label)
 
-        self._focus_label = QLabel("",
-            styleSheet="color:#9c27b0;font-size:10px;font-weight:bold;padding:2px 8px;"
-                       "background:#f3e8ff;border-radius:3px;margin:2px 2px;")
+        self._focus_label = QLabel("")
+        self._focus_label.setObjectName("StatusBadge")
         self._focus_label.setVisible(False)
         self._status_bar.addPermanentWidget(self._focus_label)
 
-        self._typewriter_label = QLabel("",
-            styleSheet="color:#e67e22;font-size:10px;font-weight:bold;padding:2px 8px;"
-                       "background:#fef3e7;border-radius:3px;margin:2px 2px;")
+        self._typewriter_label = QLabel("")
+        self._typewriter_label.setObjectName("StatusBadge")
         self._typewriter_label.setVisible(False)
         self._status_bar.addPermanentWidget(self._typewriter_label)
 
-        self._auto_save_label = QLabel("",
-            styleSheet="color:#4caf50;font-size:10px;padding:0 8px;")
+        self._auto_save_label = QLabel("")
+        self._auto_save_label.setObjectName("AutoSaveLabel")
         self._status_bar.addPermanentWidget(self._auto_save_label)
 
-        self._progress_bar = QProgressBar(visible=False, fixedWidth=150,
-            styleSheet="QProgressBar{border:1px solid #e0e0e0;border-radius:3px;"
-                       "text-align:center;font-size:10px;height:14px;}"
-                       "QProgressBar::chunk{background:#1a73e8;border-radius:2px;}")
+        self._progress_bar = QProgressBar()
+        self._progress_bar.setVisible(False)
+        self._progress_bar.setFixedWidth(150)
         self._progress_bar.setRange(0, 0)
         self._status_bar.addPermanentWidget(self._progress_bar)
 
@@ -399,7 +387,6 @@ class MainWindow(QMainWindow):
         self._tab_manager.file_changed.connect(self._on_file_changed)
         self._template_selector.template_changed.connect(self._on_template_changed)
         self._copy_wx_btn.clicked.connect(self._copy_to_wechat)
-        self._copy_img_btn.clicked.connect(self._copy_preview_image)
         self._export_btn.clicked.connect(self._show_export)
 
         editor = self._editor
@@ -588,13 +575,18 @@ class MainWindow(QMainWindow):
                read_time=read_time)
         if total_chars >= 15000:
             label_text += tr("status_word_count_warn")
-        color = "#888"
-        if total_chars >= 19000:
-            color = "#e53935"
-        elif total_chars >= 15000:
-            color = "#e67e22"
-        self._word_label.setStyleSheet(f"color:{color};font-size:11px;padding:0 8px;")
+        tone = "danger" if total_chars >= 19000 else ("warn" if total_chars >= 15000 else "normal")
+        if self._word_label.property("tone") != tone:
+            self._word_label.setProperty("tone", tone)
+            self._repolish(self._word_label)
         self._word_label.setText(label_text)
+
+    @staticmethod
+    def _repolish(widget):
+        st = widget.style()
+        if st is not None:
+            st.unpolish(widget)
+            st.polish(widget)
 
     def _update_cursor_pos(self, line: int, total: int):
         self._cursor_label.setText(tr("status_cursor_pos", line=line, total=total))
@@ -982,8 +974,10 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_outline_dock"):
             show_outline = bool(config_manager.get("outline_visible", False))
             self._outline_dock.setVisible(show_outline)
-            if show_outline and self._editor:
-                self._outline.update_outline(self._editor.get_markdown())
+            if show_outline:
+                if self._editor:
+                    self._outline.update_outline(self._editor.get_markdown())
+                self._outline_dock.raise_()
 
         self._rebuild_menu()
         self._sync_menu_toggles()
@@ -1006,8 +1000,6 @@ class MainWindow(QMainWindow):
         self._template_label.setText(tr("template_label"))
         self._copy_wx_btn.setText(f"📋 {tr('btn_copy_wechat')}")
         self._copy_wx_btn.setToolTip(tr("tip_copy_wechat"))
-        self._copy_img_btn.setText(f"🖼 {tr('btn_copy_image')}")
-        self._copy_img_btn.setToolTip(tr("tip_copy_image"))
         self._export_btn.setText(f"📦 {tr('btn_export')}")
         self._export_btn.setToolTip(tr("tip_export"))
         self._preview_dock.setWindowTitle(tr("preview_tab"))
@@ -1031,6 +1023,7 @@ class MainWindow(QMainWindow):
         self._outline_dock.setVisible(v)
         if v:
             self._outline.update_outline(self._editor.get_markdown() if self._editor else "")
+            self._outline_dock.raise_()
 
     def _area_to_str(self, area) -> str:
         if area == Qt.LeftDockWidgetArea:
@@ -1042,38 +1035,21 @@ class MainWindow(QMainWindow):
     def _str_to_area(self, s: str):
         return Qt.RightDockWidgetArea if s == "right" else Qt.LeftDockWidgetArea
 
-    def _md_button_style(self, extra: str = "") -> str:
-        dark = config_manager.get("theme", "light") == "dark"
-        if dark:
-            base = (
-                "QPushButton{background:transparent;color:#a6adc8;border:1px solid #45475a;"
-                "border-radius:3px;padding:3px 8px;font-size:12px;min-width:24px;}"
-                "QPushButton:hover{background:#313244;border-color:#585b70;color:#cdd6f4;}"
-            )
-        else:
-            base = (
-                "QPushButton{background:transparent;color:#666;border:1px solid #ddd;"
-                "border-radius:3px;padding:3px 8px;font-size:12px;min-width:24px;}"
-                "QPushButton:hover{background:#e8e8e8;border-color:#bbb;color:#333;}"
-            )
-        return base + extra
-
     def _apply_theme(self):
         theme = config_manager.get("theme", "light")
-        dark = theme == "dark"
         app = QApplication.instance()
         if app is not None:
-            app.setStyleSheet(DARK_STYLE if dark else LIGHT_STYLE)
-        if hasattr(self, "_md_buttons"):
-            for btn, extra in self._md_buttons:
-                btn.setStyleSheet(self._md_button_style(extra))
-        if hasattr(self, "_template_label"):
-            self._template_label.setStyleSheet(
-                "color:#a6adc8;font-size:13px;" if dark else "color:#777;font-size:13px;")
+            app.setPalette(build_palette(theme))
+            app.setStyleSheet(get_stylesheet(theme))
         for i in range(self._tab_manager.count()):
             tab = self._tab_manager.widget(i)
             if tab:
                 tab.editor.apply_theme()
+        if hasattr(self, "_preview") and self._preview is not None:
+            try:
+                self._preview.apply_theme()
+            except Exception:
+                pass
 
     def _toggle_theme(self):
         current = config_manager.get("theme", "light")
@@ -1111,6 +1087,9 @@ class MainWindow(QMainWindow):
         self.addDockWidget(ai_area, self._ai_dock)
         pv_area = Qt.RightDockWidgetArea if ai_area == Qt.LeftDockWidgetArea else Qt.LeftDockWidgetArea
         self.addDockWidget(pv_area, self._preview_dock)
+        if ai_area == self.dockWidgetArea(self._outline_dock):
+            self.tabifyDockWidget(self._ai_dock, self._outline_dock)
+        self._ai_dock.raise_()
 
     def _swap_layout(self):
         """交换 AI 和预览的位置。"""
@@ -1119,11 +1098,16 @@ class MainWindow(QMainWindow):
         new_pv = Qt.RightDockWidgetArea if new_ai == Qt.LeftDockWidgetArea else Qt.LeftDockWidgetArea
         self.addDockWidget(new_ai, self._ai_dock)
         self.addDockWidget(new_pv, self._preview_dock)
+        if new_ai == self.dockWidgetArea(self._outline_dock):
+            self.tabifyDockWidget(self._ai_dock, self._outline_dock)
+        self._ai_dock.raise_()
 
     def _reset_layout(self):
         """重置为默认布局：AI 左侧，预览右侧。"""
         self.addDockWidget(Qt.LeftDockWidgetArea, self._ai_dock)
         self.addDockWidget(Qt.RightDockWidgetArea, self._preview_dock)
+        self.tabifyDockWidget(self._ai_dock, self._outline_dock)
+        self._ai_dock.raise_()
 
     def _restore_geometry(self):
         w = config_manager.get("window.width", 1400)

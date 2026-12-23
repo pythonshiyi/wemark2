@@ -14,15 +14,10 @@ class OutlinePanel(QWidget):
         layout.setContentsMargins(4, 4, 4, 4)
 
         self._tree = QTreeWidget()
+        self._tree.setObjectName("OutlineTree")
         self._tree.setHeaderHidden(True)
         self._tree.setIndentation(12)
         self._tree.setAnimated(True)
-        self._tree.setStyleSheet(
-            "QTreeWidget { border: none; background: transparent; font-size: 12px; }"
-            "QTreeWidget::item { padding: 4px 6px; border-radius: 3px; }"
-            "QTreeWidget::item:hover { background: #f0f4ff; color: #1a73e8; }"
-            "QTreeWidget::item:selected { background: #e8f0fe; color: #1565c0; }"
-        )
         self._tree.setCursor(Qt.PointingHandCursor)
         self._tree.itemClicked.connect(self._on_item_clicked)
         layout.addWidget(self._tree)

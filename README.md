@@ -38,7 +38,7 @@
 
 - **一键复制公众号富文本**（Ctrl+Shift+C）：样式全量内联、无样式表依赖，粘贴即用，另附 4 套公众号专属推荐模板
 - **27 套精选主题模板**：公众号推荐（wechat_clean·极简绿、wechat_card·暖卡风、wechat_news·报刊风、wechat_tech·代码风）+ default、academic、business、cloud、coral、cozy、elegant_dark、forest、fresh、impact、lavender、literary、magazine、minimal、news、nord、ocean、paper、retro、sunset、tech、typewriter、warm 等，支持自定义 CSS
-- **导出**：📄 PDF / 🖼 图片（长图）/ 📋 微信富文本 / 📝 HTML（Ctrl+Shift+E 导出对话框，Ctrl+Shift+I 复制预览图）
+- **导出中心**（Ctrl+Shift+E）：📄 导出 PDF / 🖼 导出 PNG 长图 / 📋 复制长图到剪贴板 / 📝 复制 HTML 源码；公众号富文本由工具栏主按钮或 Ctrl+Shift+C 一键复制
 - **数学公式**：支持 `$...$` LaTeX 行内与块级公式渲染
 
 #### 🧭 界面与个性化
@@ -91,7 +91,7 @@ pip install -r tests/requirements-test.txt
 pytest
 ```
 
-15 个测试模块覆盖：AI 客户端、渲染器、剪贴板、配置、会话管理、编辑器、大纲、模板选择、i18n、Markdown 高亮、主窗口设置联动与回归测试等（446+ 个用例）。
+15 个测试模块覆盖：AI 客户端、渲染器、剪贴板、配置、会话管理、编辑器、大纲、模板选择、i18n、Markdown 高亮、主窗口设置联动与回归测试等（452 个用例）。
 
 ---
 
@@ -120,7 +120,7 @@ pytest
 **WeChat Publishing**
 - One-click copy of WeChat rich text (Ctrl+Shift+C) — inline styles, paste-ready
 - 27 curated themes (WeChat-pick: wechat_clean, wechat_card, wechat_news, wechat_tech; plus default, academic, business, cloud, coral, cozy, elegant_dark, forest, fresh, impact, lavender, literary, magazine, minimal, news, nord, ocean, paper, retro, sunset, tech, typewriter, warm…) plus custom CSS
-- Export: PDF / image (long screenshot) / WeChat rich text / HTML (Ctrl+Shift+E)
+- Export Center (Ctrl+Shift+E): export PDF / PNG long image / copy long image to clipboard / copy HTML source; one-click WeChat rich text stays on the main toolbar (Ctrl+Shift+C)
 - LaTeX math rendering (`$...$` via markdown-it dollarmath)
 
 **UI & Personalization**
@@ -147,7 +147,7 @@ pip install -r tests/requirements-test.txt
 pytest
 ```
 
-15 test modules cover the AI client, renderer, clipboard, config, conversation manager, editor, outline, template selector, i18n, Markdown highlighting, main-window settings wiring, and regression cases (446+ test cases).
+15 test modules cover the AI client, renderer, clipboard, config, conversation manager, editor, outline, template selector, i18n, Markdown highlighting, main-window settings wiring, and regression cases (452 test cases).
 
 ---
 
