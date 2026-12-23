@@ -136,10 +136,19 @@ def _has_math(content: str) -> bool:
 KATEX_CSS = (
     '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16/dist/katex.min.css">'
 )
+# dollarmath 插件把公式转成 .math.inline / .math.block 元素（不含 $ 定界符），
+# 因此不能靠 auto-render 扫描文本，而是逐个元素调用 katex.render。
 KATEX_SCRIPT = (
-    '<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16/dist/katex.min.js"></script>'
-    '<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16/dist/contrib/auto-render.min.js"'
-    ' onload="renderMathInElement(document.body,{delimiters:[{left:\'$\',right:\'$\',display:false},{left:\'$$\',right:\'$$\',display:true}]});"></script>'
+    '<script>window.__wemarkMathDone=false;</script>'
+    '<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16/dist/katex.min.js"'
+    ' onerror="window.__wemarkMathDone=true;"'
+    ' onload="(function(){try{'
+    "var els=document.querySelectorAll('.math.inline,.math.block');"
+    'for(var i=0;i<els.length;i++){var el=els[i];'
+    "var tex=(el.textContent||'').trim();"
+    "var display=el.classList.contains('block')||el.tagName==='DIV';"
+    'katex.render(tex,el,{displayMode:display,throwOnError:false});}'
+    '}catch(e){}window.__wemarkMathDone=true;})();"></script>'
 )
 
 MERMAID_CSS = (
@@ -149,10 +158,18 @@ MERMAID_CSS = (
     "</style>"
 )
 
+# 脚本在 head 中执行时 body 尚未解析，必须在 DOM 就绪后再 mermaid.run，
+# 否则 querySelector('.mermaid') 匹配不到任何节点而静默跳过渲染。
 MERMAID_SCRIPT = (
-    '<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"'
-    ' onload="mermaid.initialize({startOnLoad:false,theme:\'default\',securityLevel:\'strict\'});'
-    "mermaid.run({querySelector:'.mermaid'});\"></script>"
+    '<script>window.__wemarkMermaidDone=false;</script>'
+    '<script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"'
+    ' onerror="window.__wemarkMermaidDone=true;"'
+    ' onload="(function(){function _run(){try{'
+    "mermaid.initialize({startOnLoad:false,theme:'default',securityLevel:'strict'});"
+    "Promise.resolve(mermaid.run({querySelector:'.mermaid'})).then(function(){window.__wemarkMermaidDone=true;})"
+    '.catch(function(){window.__wemarkMermaidDone=true;});}'
+    'catch(e){window.__wemarkMermaidDone=true;}}'
+    "if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',_run);}else{_run();}})();\"></script>"
 )
 
 
@@ -283,17 +300,24 @@ def _custom_css() -> str:
         return ""
 
 
-def render_full_page(markdown_text: str, template_name: str = "default", base_path: str = None) -> str:
-    content = render_html(markdown_text, template_name, base_path)
-    template = _load_template(template_name)
-    base_style = template.get("_page_style", "")
-    extra_css = _get_extra_css(template) if template else ""
+def _render_extra_head(content: str) -> str:
+    """按正文内容注入公式 / 图表脚本。"""
     extra_head = ""
     if _has_mermaid(content):
         extra_head += MERMAID_CSS + MERMAID_SCRIPT
     if _has_math(content):
         extra_head += KATEX_CSS + KATEX_SCRIPT
-    custom = _custom_css()
+    return extra_head
+
+
+def render_full_page(markdown_text: str, template_name: str = "default",
+                     base_path: str = None, custom_css: str = None) -> str:
+    content = render_html(markdown_text, template_name, base_path)
+    template = _load_template(template_name)
+    base_style = template.get("_page_style", "")
+    extra_css = _get_extra_css(template) if template else ""
+    extra_head = _render_extra_head(content)
+    custom = _custom_css() if custom_css is None else custom_css
     base_css = (
         "html{color-scheme:only light;}html,body{margin:0;padding:0;}"
         "img{display:block;margin-left:auto;margin-right:auto;}"
@@ -312,31 +336,67 @@ def render_full_page(markdown_text: str, template_name: str = "default", base_pa
     )
 
 
-def build_export_html(markdown_text: str, template_name: str = "default",
-                      width: int = 650, base_path: str = None) -> str:
-    """生成供 QTextDocument 导出/截长图使用的完整 HTML（固定宽度、内联样式 CSS）。
+def _split_page_style(page_style: str) -> tuple:
+    """从模板 _page_style 中提取 html / body 的声明体（供固定宽度导出重构样式）。"""
+    page_style = page_style or ""
+    html_decl = ""
+    body_decl = ""
+    m = re.search(r"html\s*\{([^}]*)\}", page_style)
+    if m:
+        html_decl = m.group(1).strip()
+    m = re.search(r"body\s*\{([^}]*)\}", page_style)
+    if m:
+        body_decl = m.group(1).strip()
+    return html_decl, body_decl
 
-    与预览页不同，这里不包含任何 <script>（PDF/图片导出不执行 JS），
-    但会带上模板的页面样式、后代选择器 CSS（如 pre code）以及用户自定义 CSS。
+
+def _drop_decls(decl: str, props=()) -> str:
+    parsed = _parse_styles(decl)
+    for prop in props:
+        parsed.pop(prop, None)
+    return _style_to_str(parsed) if parsed else ""
+
+
+def build_export_html(markdown_text: str, template_name: str = "default",
+                      width: int = 650, base_path: str = None,
+                      custom_css: str = None, include_scripts: bool = False) -> str:
+    """生成固定宽度的完整导出页（PDF / 长图 / 复制长图共用）。
+
+    修正了旧实现把整段 `_page_style` 嵌套进 `body{}` 的无效 CSS 问题；
+    `include_scripts=True` 时注入 KaTeX / Mermaid 脚本，供 WebEngine 导出保真使用。
     """
     content = render_html(markdown_text, template_name, base_path)
     template = _load_template(template_name) or {}
-    page_style = strip_max_width(template.get("_page_style", ""))
+    html_decl, body_decl = _split_page_style(template.get("_page_style", ""))
+    html_decl = _drop_decls(html_decl, ("margin", "padding"))
+    body_decl = _drop_decls(body_decl, ("max-width", "width", "margin", "box-sizing"))
     extra_css = _get_extra_css(template) if template else ""
-    custom = _custom_css()
+    custom = _custom_css() if custom_css is None else custom_css
     styles = (
+        f"html{{margin:0;padding:0;{html_decl}}}"
         "html,body{margin:0;padding:0;}"
-        f"body{{width:{width}px;{page_style}}}"
+        f"body{{width:{width}px;max-width:{width}px;box-sizing:border-box;{body_decl}}}"
         "img{display:block;margin-left:auto;margin-right:auto;max-width:100%;}"
+        "*{-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important;}"
     )
     if extra_css:
         styles += "\n" + extra_css
     if custom:
         styles += "\n" + custom
+    extra_head = _render_extra_head(content) if include_scripts else ""
     return (
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-        f"<style>{styles}</style></head><body>{content}</body></html>"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">"
+        f"<style>{styles}</style>{extra_head}</head><body>{content}</body></html>"
     )
+
+
+def build_export_page(markdown_text: str, template_name: str = "default",
+                      width: int = 650, base_path: str = None,
+                      custom_css: str = None) -> str:
+    """WebEngine 导出用完整页面（含公式 / Mermaid 渲染脚本）。"""
+    return build_export_html(markdown_text, template_name, width, base_path,
+                             custom_css=custom_css, include_scripts=True)
 
 
 def get_template_names() -> list:

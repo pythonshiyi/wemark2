@@ -1,4 +1,7 @@
-from PySide6.QtGui import QPixmap, QPainter, QColor, QTextDocument
+from PySide6.QtCore import QMarginsF
+from PySide6.QtGui import (
+    QPixmap, QPainter, QColor, QTextDocument, QPageLayout, QPageSize,
+)
 from PySide6.QtPrintSupport import QPrinter
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QPushButton,
@@ -9,7 +12,11 @@ from PySide6.QtWidgets import (
 from core.config import config_manager
 from core.i18n import tr
 from core.renderer import render_html, build_export_html
+from core.pipeline import RenderPipeline
+from core.logger import get_logger
 from ui.upload_worker import ImageUploadWorker
+
+logger = get_logger("export_dialog")
 
 
 class ExportDialog(QDialog):
@@ -27,6 +34,7 @@ class ExportDialog(QDialog):
         self._markdown = markdown
         self._template = template
         self._base_path = base_path
+        self._pipeline = RenderPipeline(markdown, template, base_path)
         self._html = render_html(markdown, template, base_path)
         self._exporting = False
         self._upload_workers = []
@@ -103,7 +111,18 @@ class ExportDialog(QDialog):
             self._on_export_error(str(e))
 
     def _export_pdf(self, path: str):
-        full_html = build_export_html(self._markdown, self._template, 650, self._base_path)
+        try:
+            from ui import web_export
+            page_html = self._pipeline.export_page(width=650)
+            web_export.export_pdf(page_html, path, base_path=self._base_path, parent=self)
+            return
+        except Exception as e:
+            logger.warning("WebEngine PDF export failed, fallback to QTextDocument: %s", e)
+        self._export_pdf_fallback(path)
+
+    def _export_pdf_fallback(self, path: str):
+        full_html = build_export_html(self._markdown, self._template, 650,
+                                      self._base_path, include_scripts=False)
         doc = QTextDocument()
         doc.setHtml(full_html)
         doc.setTextWidth(650)
@@ -111,13 +130,28 @@ class ExportDialog(QDialog):
         printer = QPrinter()
         printer.setOutputFormat(QPrinter.PdfFormat)
         printer.setOutputFileName(path)
-        printer.setPageSize(QPrinter.A4)
-        printer.setPageMargins(20, 20, 20, 20, QPrinter.Millimeter)
-        doc.print(printer)
+        layout = QPageLayout(
+            QPageSize(QPageSize.A4), QPageLayout.Portrait,
+            QMarginsF(20, 20, 20, 20), QPageLayout.Millimeter)
+        printer.setPageLayout(layout)
+        doc.print_(printer)
 
     def _export_image(self, path: str):
         width = 540
-        full_html = build_export_html(self._markdown, self._template, width, self._base_path)
+        try:
+            from ui import web_export
+            page_html = self._pipeline.export_page(width=width)
+            web_export.export_png(page_html, path, width=width, dpi=2,
+                                  base_path=self._base_path, parent=self)
+            return
+        except Exception as e:
+            logger.warning("WebEngine image export failed, fallback to QTextDocument: %s", e)
+        self._export_image_fallback(path)
+
+    def _export_image_fallback(self, path: str):
+        width = 540
+        full_html = build_export_html(self._markdown, self._template, width,
+                                      self._base_path, include_scripts=False)
         doc = QTextDocument()
         doc.setHtml(full_html)
         doc.setTextWidth(width)
@@ -160,16 +194,45 @@ class ExportDialog(QDialog):
         QMessageBox.warning(self, tr("export_failed"), tr("export_failed_msg").format(err))
 
     def _copy_image_to_clipboard(self):
-        parent = self.parent()
-        if parent is not None and hasattr(parent, "_copy_preview_image"):
-            parent._copy_preview_image()
+        try:
+            from ui import web_export
+            page_html = self._pipeline.export_page(width=540)
+            pix = web_export.export_pixmap(page_html, width=540, dpi=2,
+                                           base_path=self._base_path, parent=self)
+            QApplication.clipboard().setPixmap(pix)
             QMessageBox.information(self, tr("copy_done"), tr("status_copied_image"))
             return
-        # 独立使用（例如测试）时回退为本地渲染
-        from ui.preview import Preview
-        preview = Preview()
-        preview.capture_to_clipboard(self._markdown, self._template, self._base_path)
+        except Exception as e:
+            logger.warning("WebEngine clipboard image failed, fallback to QTextDocument: %s", e)
+        self._copy_image_fallback()
         QMessageBox.information(self, tr("copy_done"), tr("status_copied_image"))
+
+    def _copy_image_fallback(self):
+        width = 540
+        full_html = build_export_html(self._markdown, self._template, width,
+                                      self._base_path, include_scripts=False)
+        doc = QTextDocument()
+        doc.setHtml(full_html)
+        doc.setTextWidth(width)
+        doc_w = int(doc.size().width())
+        doc_h = int(doc.size().height())
+        if doc_w < 1 or doc_h < 1:
+            QApplication.clipboard().setText("")
+            return
+        dpi = 2
+        pixmap = QPixmap(doc_w * dpi, doc_h * dpi)
+        pixmap.fill(QColor("#ffffff"))
+        painter = None
+        try:
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setRenderHint(QPainter.TextAntialiasing)
+            painter.scale(dpi, dpi)
+            doc.drawContents(painter)
+        finally:
+            if painter:
+                painter.end()
+        QApplication.clipboard().setPixmap(pixmap)
 
     def _copy_html(self):
         if self._upload_cb.isChecked():

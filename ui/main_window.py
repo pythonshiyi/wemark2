@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QAction, QShortcut, QKeySequence
 
 from core.i18n import tr
-from core.renderer import build_wechat_html
+from core.pipeline import RenderPipeline
 from core.clipboard import copy_rich_text
 from core.config import config_manager
 from core.logger import get_logger
@@ -874,7 +874,7 @@ class MainWindow(QMainWindow):
             return
         tmpl = self._template_selector.current_template()
         base = self._current_base_path()
-        html = build_wechat_html(md, tmpl, base_path=base)
+        html = RenderPipeline(md, tmpl, base).wechat()
 
         from core import image_hosting
         if image_hosting.is_enabled() and config_manager.get("image_host.auto_upload_on_export", True):

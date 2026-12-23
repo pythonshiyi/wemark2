@@ -43,7 +43,7 @@
   - 知识/专业：极客 tech（靛蓝紫·技术博客/教程）、学术 academic（藏青衬线·论文/研究报告）、商务 business（藏蓝金·商业分析/职场）、课堂 course（明快蓝橙·课程/知识分享）
   - 生活/视觉：留白 minimal（黑白灰·设计/语录）、日落 sunset（珊瑚橙渐变·情感/旅行/摄影）、海风 ocean（清爽海蓝·科普/自然/健康）、紫雾 lavender（柔和紫调·心理/成长/美学）
   - 全部支持自定义 CSS
-- **导出中心**（Ctrl+Shift+E）：📄 导出 PDF / 🖼 导出 PNG 长图 / 📋 复制长图到剪贴板 / 📝 复制 HTML 源码；公众号富文本由工具栏主按钮或 Ctrl+Shift+C 一键复制
+- **导出中心**（Ctrl+Shift+E）：📄 导出 PDF / 🖼 导出 PNG 长图 / 📋 复制长图到剪贴板 / 📝 复制 HTML 源码；公众号富文本由工具栏主按钮或 Ctrl+Shift+C 一键复制。预览、公众号与导出统一走 `RenderPipeline`，PDF/长图由 QtWebEngine 渲染，保留模板样式、公式与 Mermaid 图表（QTextDocument 作为降级兜底）
 - **数学公式**：支持 `$...$` LaTeX 行内与块级公式渲染
 
 #### 🧭 界面与个性化
@@ -96,7 +96,7 @@ pip install -r tests/requirements-test.txt
 pytest
 ```
 
-15 个测试模块覆盖：AI 客户端、渲染器、剪贴板、配置、会话管理、编辑器、大纲、模板选择、i18n、Markdown 高亮、主窗口设置联动与回归测试等（469 个用例）。
+15 个测试模块覆盖：AI 客户端、渲染器、剪贴板、配置、会话管理、编辑器、大纲、模板选择、i18n、Markdown 高亮、主窗口设置联动与回归测试等（509 个用例，含 15 套模板的公众号/导出 golden 快照测试）。
 
 ---
 
@@ -125,7 +125,7 @@ pytest
 **WeChat Publishing**
 - One-click copy of WeChat rich text (Ctrl+Shift+C) — inline styles, paste-ready
 - 15 newly designed scene-based themes (all validated for WeChat paste compatibility): **default** (clean all-rounder), **jade** (WeChat green · opinion/career), **card** (warm cream cards · lifestyle/lists), **paper** (warm serif · essays/reading notes), **ink** (ink & vermilion · history/humanities), **news** (black-white-red · news/current affairs), **magazine** (editorial red/black · long-form/brand stories), **tech** (indigo · tech blogs/tutorials), **academic** (navy serif · papers/reports), **business** (navy & gold · business/career), **course** (bright blue/orange · courses/knowledge sharing), **minimal** (monochrome · design/quotes), **sunset** (coral gradient · emotion/travel/photography), **ocean** (fresh blue · science/nature/health), **lavender** (soft purple · psychology/growth/aesthetics) — plus custom CSS
-- Export Center (Ctrl+Shift+E): export PDF / PNG long image / copy long image to clipboard / copy HTML source; one-click WeChat rich text stays on the main toolbar (Ctrl+Shift+C)
+- Export Center (Ctrl+Shift+E): export PDF / PNG long image / copy long image to clipboard / copy HTML source; one-click WeChat rich text stays on the main toolbar (Ctrl+Shift+C). Preview, WeChat and export share one `RenderPipeline`; PDF/long images are rendered by QtWebEngine to preserve theme CSS, KaTeX formulas and Mermaid diagrams (QTextDocument fallback included)
 - LaTeX math rendering (`$...$` via markdown-it dollarmath)
 
 **UI & Personalization**
@@ -152,7 +152,7 @@ pip install -r tests/requirements-test.txt
 pytest
 ```
 
-15 test modules cover the AI client, renderer, clipboard, config, conversation manager, editor, outline, template selector, i18n, Markdown highlighting, main-window settings wiring, and regression cases (469 test cases).
+15 test modules cover the AI client, renderer, clipboard, config, conversation manager, editor, outline, template selector, i18n, Markdown highlighting, main-window settings wiring, and regression cases (509 test cases, including golden snapshot tests for WeChat/export output of all 15 templates).
 
 ---
 

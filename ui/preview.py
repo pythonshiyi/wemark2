@@ -11,9 +11,10 @@ from PySide6.QtWebChannel import QWebChannel
 from core.config import config_manager as _cfg
 from core.logger import get_logger
 from core.renderer import (
-    render_full_page, strip_max_width, _fix_local_image_paths,
-    build_export_html, _get_extra_css, _load_template, get_template_names,
+    render_html, strip_max_width, _fix_local_image_paths,
+    _get_extra_css, _load_template,
 )
+from core.pipeline import RenderPipeline, resolve_template_name
 
 
 class PreviewRenderWorker(QThread):
@@ -29,7 +30,7 @@ class PreviewRenderWorker(QThread):
 
     def run(self):
         try:
-            html = render_full_page(self._markdown, self._template, self._base_path)
+            html = RenderPipeline(self._markdown, self._template, self._base_path).preview()
             self.rendered.emit(self._gen, html)
         except Exception as e:
             get_logger("preview").error(f"Preview render failed: {e}", exc_info=True)
@@ -70,8 +71,8 @@ class Preview(QWidget):
         settings.setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, True)
         settings.setAttribute(QWebEngineSettings.ErrorPageEnabled, False)
 
-        saved_tpl = _cfg.get("template.last_used", "default")
-        self._current_template = saved_tpl if saved_tpl in get_template_names() else "default"
+        self._current_template = resolve_template_name(
+            _cfg.get("template.last_used", "default"))
         self._scroll_pct = 0.0
         self._restore_scroll = False
         self._last_html = None
@@ -92,7 +93,7 @@ class Preview(QWidget):
         self.scroll_percent_changed.emit(pct)
 
     def _full_page_html(self, markdown: str) -> str:
-        html = render_full_page(markdown, self._current_template)
+        html = RenderPipeline(markdown, self._current_template).preview()
         return self._apply_theme_css(html)
 
     def _apply_theme_css(self, html: str) -> str:
@@ -122,8 +123,8 @@ class Preview(QWidget):
 
     def render(self, markdown: str, template_name: str = None, base_path: str = None):
         if template_name is not None:
-            self._current_template = template_name
-        html = render_full_page(markdown, self._current_template, base_path)
+            self._current_template = resolve_template_name(template_name)
+        html = RenderPipeline(markdown, self._current_template, base_path).preview()
         self.display_html(html, base_path)
 
     @staticmethod
@@ -160,10 +161,20 @@ class Preview(QWidget):
 
     def capture_to_clipboard(self, markdown: str, template_name: str = None,
                              base_path: str = None):
-        """把 Markdown 按当前模板渲染为长图并复制到剪贴板。"""
-        tmpl = template_name or self._current_template
-        full_html = build_export_html(markdown, tmpl, self.IMG_WIDTH, base_path)
-        self._draw_html_to_clipboard(full_html)
+        """把 Markdown 按当前模板渲染为长图并复制到剪贴板（WebEngine 优先，降级 QTextDocument）。"""
+        tmpl = resolve_template_name(template_name or self._current_template)
+        pipeline = RenderPipeline(markdown, tmpl, base_path)
+        try:
+            from ui import web_export
+            pix = web_export.export_pixmap(
+                pipeline.export_page(self.IMG_WIDTH), width=self.IMG_WIDTH,
+                dpi=self.IMG_DPI, base_path=base_path, parent=self)
+            QApplication.clipboard().setPixmap(pix)
+            return
+        except Exception as e:
+            get_logger("preview").warning(
+                "WebEngine clipboard image failed, fallback to QTextDocument: %s", e)
+        self._render_to_clipboard(render_html(markdown, tmpl, base_path))
 
     def _render_to_clipboard(self, body_html: str):
         """兼容旧接口：传入已渲染的正文 HTML 并附加当前模板样式后复制。"""

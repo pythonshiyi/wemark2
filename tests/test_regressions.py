@@ -480,6 +480,30 @@ class TestNewTemplateSet:
         assert t.get("blockquote") and t.get("table") and t.get("pre")
 
 
+class TestExportFallback:
+    def test_pdf_and_image_fallback_render(self, qapp, tmp_path):
+        from PySide6.QtGui import QPixmap
+        from ui.export_dialog import ExportDialog
+        md = "# 标题\n\n正文 **加粗**\n\n> 引用\n\n| A | B |\n|---|---|\n| 1 | 2 |\n"
+        dlg = ExportDialog(None, md, "jade")
+        pdf = tmp_path / "out.pdf"
+        dlg._export_pdf_fallback(str(pdf))
+        assert pdf.exists() and pdf.stat().st_size > 500
+        assert pdf.read_bytes()[:4] == b"%PDF"
+        png = tmp_path / "out.png"
+        dlg._export_image_fallback(str(png))
+        pix = QPixmap(str(png))
+        assert not pix.isNull()
+        assert pix.width() >= 1000 and pix.height() > 100
+
+    def test_web_export_layout_and_base_url(self, qapp, tmp_path):
+        from ui import web_export
+        layout = web_export._a4_layout()
+        assert layout.pageSize().isValid()
+        assert web_export._base_url(str(tmp_path)).isLocalFile()
+        assert web_export._READY_JS.strip().startswith("(function")
+
+
 class TestUIDesignSystem:
     def test_stylesheets_define_design_roles(self):
         from core.theme import get_stylesheet
