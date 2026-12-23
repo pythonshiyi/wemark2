@@ -1,6 +1,7 @@
 import json
 import time
 
+from core import conversation_manager as cm_mod
 from core.conversation_manager import (
     new_id,
     save_conversation,
@@ -8,8 +9,11 @@ from core.conversation_manager import (
     list_conversations,
     delete_conversation,
     delete_all,
-    CONVERSATIONS_DIR,
 )
+
+
+def _conv_dir():
+    return cm_mod._conversations_dir()
 
 
 class TestConversationManager:
@@ -34,7 +38,7 @@ class TestConversationManager:
     def test_save_creates_file(self, isolated_home):
         cid = new_id()
         save_conversation(cid, [{"role": "user", "content": "Hi"}])
-        path = CONVERSATIONS_DIR / f"{cid}.json"
+        path = _conv_dir() / f"{cid}.json"
         assert path.exists()
 
     def test_load_nonexistent_returns_none(self, isolated_home):
@@ -91,13 +95,13 @@ class TestConversationManager:
         cid = new_id()
         save_conversation(cid, [{"role": "user", "content": "Hi"}], "Chat")
         created_at = json.loads(
-            (CONVERSATIONS_DIR / f"{cid}.json").read_text("utf-8")
+            (_conv_dir() / f"{cid}.json").read_text("utf-8")
         )["created_at"]
         # Save again with different content
         time.sleep(0.01)
         save_conversation(cid, [{"role": "user", "content": "Bye"}], "Chat")
         new_created_at = json.loads(
-            (CONVERSATIONS_DIR / f"{cid}.json").read_text("utf-8")
+            (_conv_dir() / f"{cid}.json").read_text("utf-8")
         )["created_at"]
         assert new_created_at == created_at
 
@@ -119,7 +123,7 @@ class TestConversationManager:
         save_conversation(cid, [{"role": "user", "content": "Hi"}], "Old Name")
         from core.conversation_manager import rename_conversation
         assert rename_conversation(cid, "New Name") is True
-        conv = json.loads((CONVERSATIONS_DIR / f"{cid}.json").read_text("utf-8"))
+        conv = json.loads((_conv_dir() / f"{cid}.json").read_text("utf-8"))
         assert conv["title"] == "New Name"
 
     def test_rename_nonexistent(self, isolated_home):

@@ -1,16 +1,17 @@
 import os
+import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QToolBar,
-    QStatusBar, QPushButton, QLabel, QMenuBar, QMenu,
+    QStatusBar, QPushButton, QLabel,
     QFileDialog, QMessageBox, QApplication, QProgressBar,
-    QDockWidget, QDialog, QLineEdit,
+    QDockWidget,
 )
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QShortcut, QKeySequence
 
-from core.i18n import tr, set_language
+from core.i18n import tr
 from core.renderer import build_wechat_html
 from core.clipboard import copy_rich_text
 from core.config import config_manager
@@ -44,7 +45,10 @@ class MainWindow(QMainWindow):
         self._preview_worker = None
         self._preview_pending = False
         self._preview_gen = 0
+        self._preview_base_path = None
         self._upload_workers = []
+        self._find_dialog = None
+        self._syncing_scroll = False
 
         self._init_ui()
         self._init_menu()
@@ -104,17 +108,14 @@ class MainWindow(QMainWindow):
             ("—", tr("toolbar_hr"), lambda: self._editor_act("apply_hr"), ""),
             ("≡", tr("toolbar_format"), lambda: self._editor_act("format_markdown"), "font-weight:bold;"),
         ]
-        md_style = (
-            "QPushButton{background:transparent;color:#666;border:1px solid #ddd;"
-            "border-radius:3px;padding:3px 8px;font-size:12px;min-width:24px;}"
-            "QPushButton:hover{background:#e8e8e8;border-color:#bbb;color:#333;}"
-        )
+        self._md_buttons = []
         for label, tip, slot, extra in md_actions:
             btn = QPushButton(label)
             btn.setToolTip(tip)
-            btn.setStyleSheet(md_style + extra)
+            btn.setStyleSheet(self._md_button_style(extra))
             btn.clicked.connect(slot)
             tbly.addWidget(btn)
+            self._md_buttons.append((btn, extra))
 
         sep = QLabel("│", styleSheet="color:#ddd;padding:0 2px;")
         tbly.addWidget(sep)
@@ -170,15 +171,15 @@ class MainWindow(QMainWindow):
         tbly.addWidget(self._export_btn)
         toolbar.addWidget(tbw)
 
-        from PySide6.QtGui import QShortcut, QKeySequence
-
-        QShortcut(QKeySequence("Ctrl+Shift+E"), self, self._show_export)
-        QShortcut(QKeySequence("Ctrl+Shift+C"), self, self._copy_to_wechat)
-        QShortcut(QKeySequence("Ctrl+Shift+I"), self, self._copy_preview_image)
-        QShortcut(QKeySequence("Ctrl+W"), self, self._close_current_tab)
-        QShortcut(QKeySequence("Ctrl+G"), self, self._go_to_line)
-        QShortcut(QKeySequence("F3"), self, self._find_next)
-        QShortcut(QKeySequence("Shift+F3"), self, self._find_previous)
+        self._shortcuts = [
+            QShortcut(QKeySequence("Ctrl+Shift+E"), self, self._show_export),
+            QShortcut(QKeySequence("Ctrl+Shift+C"), self, self._copy_to_wechat),
+            QShortcut(QKeySequence("Ctrl+Shift+I"), self, self._copy_preview_image),
+            QShortcut(QKeySequence("Ctrl+W"), self, self._close_current_tab),
+            QShortcut(QKeySequence("Ctrl+G"), self, self._go_to_line),
+            QShortcut(QKeySequence("F3"), self, self._find_next),
+            QShortcut(QKeySequence("Shift+F3"), self, self._find_previous),
+        ]
 
         self._tab_manager = TabManager()
         self._tab_manager.add_tab(tr("untitled"))
@@ -291,8 +292,8 @@ class MainWindow(QMainWindow):
         fmt_actions = [
             (f"{tr('menu_bold')}\tCtrl+B", lambda: self._editor_act("apply_bold")),
             (f"{tr('menu_italic')}\tCtrl+I", lambda: self._editor_act("apply_italic")),
-            (f"{tr('menu_strikethrough')}\tCtrl+Shift+S", lambda: self._editor_act("apply_strikethrough")),
-            (f"{tr('menu_inline_code')}\tCtrl+Shift+C", lambda: self._editor_act("apply_code")),
+            (tr('menu_strikethrough'), lambda: self._editor_act("apply_strikethrough")),
+            (tr('menu_inline_code'), lambda: self._editor_act("apply_code")),
         ]
         for label, slot in fmt_actions:
             fmt_menu.addAction(label, slot)
@@ -316,13 +317,14 @@ class MainWindow(QMainWindow):
 
         # ── AI (新增) ──
         ai_menu = mb.addMenu(tr("menu_ai"))
-        for label, action in [
-            (f"✍ {tr('menu_ai_continue')}\tCtrl+Shift+W", "continue_writing"),
-            (f"✨ {tr('menu_ai_polish')}\tCtrl+Shift+P", "polish"),
-            (f"🌐 {tr('menu_ai_translate')}\tCtrl+Shift+T", "translate"),
-            (f"📋 {tr('menu_ai_summarize')}\tCtrl+Shift+M", "summarize"),
+        for label, shortcut, action in [
+            (f"✍ {tr('menu_ai_continue')}", "Ctrl+Shift+W", "continue_writing"),
+            (f"✨ {tr('menu_ai_polish')}", "Ctrl+Shift+P", "polish"),
+            (f"🌐 {tr('menu_ai_translate')}", "Ctrl+Shift+T", "translate"),
+            (f"📋 {tr('menu_ai_summarize')}", "Ctrl+Shift+M", "summarize"),
         ]:
-            a = QAction(label, self, triggered=lambda a=action: self._trigger_ai_action(a))
+            a = QAction(label, self, shortcut=shortcut,
+                        triggered=lambda checked=False, a=action: self._trigger_ai_action(a))
             ai_menu.addAction(a)
         ai_menu.addSeparator()
         a = QAction(tr("menu_ai_chat"), self, shortcut="Ctrl+Shift+A")
@@ -410,10 +412,28 @@ class MainWindow(QMainWindow):
             self._apply_editor_settings(editor)
             self._apply_editor_state()
             self._update_counts()
+            self._update_window_title()
+            self._outline.update_outline(editor.get_markdown())
             self._preview_timer.start()
 
     def _on_file_changed(self, path: str):
-        self.setWindowTitle(f"{os.path.basename(path)} — {self._base_title}")
+        if path:
+            self.setWindowTitle(f"{os.path.basename(path)} — {self._base_title}")
+        else:
+            self.setWindowTitle(self._base_title)
+
+    def _update_window_title(self):
+        tab = self._tab_manager.get_current_tab()
+        if tab and tab.file_path:
+            self.setWindowTitle(f"{os.path.basename(tab.file_path)} — {self._base_title}")
+        else:
+            self.setWindowTitle(self._base_title)
+
+    def _current_base_path(self):
+        tab = self._tab_manager.get_current_tab()
+        if tab and tab.file_path:
+            return os.path.dirname(os.path.abspath(tab.file_path))
+        return None
 
     def _connect_editor(self, editor: Editor):
         if not editor:
@@ -423,17 +443,19 @@ class MainWindow(QMainWindow):
                 try:
                     self._current_editor.textChanged.disconnect(self._update_counts)
                     self._current_editor.cursor_line_changed.disconnect(self._update_cursor_pos)
+                    self._current_editor.scroll_changed.disconnect(self._on_editor_scroll)
                 except (TypeError, RuntimeError):
                     pass
             self._current_editor = editor
             editor.set_on_change_callback(self._on_content_changed)
             editor.textChanged.connect(self._update_counts)
             editor.cursor_line_changed.connect(self._update_cursor_pos)
+            editor.scroll_changed.connect(self._on_editor_scroll)
             editor.mode_changed.connect(lambda: self._update_mode_indicators(editor))
             editor.ai_action_requested.connect(self._on_ai_action)
             self._update_mode_indicators(editor)
-        except Exception:
-            pass
+        except Exception as e:
+            self.logger.error(f"Failed to connect editor signals: {e}", exc_info=True)
 
     def _toggle_line_numbers(self):
         checked = self._menu_show_line_nums.isChecked()
@@ -455,13 +477,13 @@ class MainWindow(QMainWindow):
         if not editor:
             return
         editor._update_line_number_area()
-        focus = config_manager.get("typewriter.focus_mode", False)
-        if focus:
-            editor._focus_mode = True
-            editor.viewport().update()
-        tscroll = config_manager.get("typewriter.typewriter_scroll", False)
+        focus = bool(config_manager.get("typewriter.focus_mode", False))
+        editor._focus_mode = focus
+        tscroll = bool(config_manager.get("typewriter.typewriter_scroll", False))
+        editor._typewriter_scroll = tscroll
         if tscroll:
-            editor._typewriter_scroll = True
+            editor._center_cursor()
+        editor.viewport().update()
         self._update_mode_indicators(editor)
 
     def _sync_menu_toggles(self):
@@ -489,17 +511,31 @@ class MainWindow(QMainWindow):
         if editor:
             self._outline.update_outline(editor.get_markdown())
         # 预览滚动同步（编辑器→预览）
-        if editor:
+        if editor and self._preview_dock.isVisible():
             sb = editor.verticalScrollBar()
-            self._preview.set_scroll_percent(
-                sb.value() / max(1, sb.maximum())
-            )
+            self._on_editor_scroll(sb.value() / max(1, sb.maximum()))
 
     def _on_preview_scroll(self, pct: float):
         """预览滚动同步回编辑器。"""
         editor = self._editor
-        if editor:
-            editor.scroll_to_percent(pct)
+        if editor and not self._syncing_scroll:
+            self._syncing_scroll = True
+            try:
+                editor.scroll_to_percent(pct)
+            finally:
+                self._syncing_scroll = False
+
+    def _on_editor_scroll(self, pct: float):
+        """编辑器滚动同步到预览。"""
+        if self._syncing_scroll:
+            return
+        if not self._preview_dock.isVisible():
+            return
+        self._syncing_scroll = True
+        try:
+            self._preview.set_scroll_percent(pct)
+        finally:
+            self._syncing_scroll = False
 
     def _on_template_changed(self, name: str):
         config_manager.set("template.last_used", name)
@@ -514,10 +550,12 @@ class MainWindow(QMainWindow):
             return
         self._preview_pending = False
         self._preview_gen += 1
+        self._preview_base_path = self._current_base_path()
         worker = PreviewRenderWorker(
             editor.get_markdown(),
             self._template_selector.current_template(),
             self._preview_gen,
+            base_path=self._preview_base_path,
         )
         worker.rendered.connect(self._on_preview_rendered)
         self._preview_worker = worker
@@ -526,7 +564,7 @@ class MainWindow(QMainWindow):
     def _on_preview_rendered(self, gen: int, html: str):
         if gen != self._preview_gen:
             return
-        self._preview.display_html(html)
+        self._preview.display_html(html, self._preview_base_path)
         if self._preview_pending:
             self._preview_timer.start()
 
@@ -538,12 +576,12 @@ class MainWindow(QMainWindow):
         text = editor.get_markdown()
 
         chinese_chars = sum(1 for c in text if '\u4e00' <= c <= '\u9fff')
-        english_words = len([w for w in text.split() if w.isascii() and w.isalpha()])
-        total_chars = len(text.replace("\n", "").replace(" ", ""))
+        english_words = len(re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", text))
+        total_chars = len(re.sub(r"\s+", "", text))
         paragraphs = max(1, len([p for p in text.split("\n") if p.strip()]))
         lines = text.count("\n") + 1
 
-        read_time = max(1, round(total_chars / 300)) if total_chars > 0 else 1
+        read_time = max(1, round(total_chars / 400)) if total_chars > 0 else 1
         label_text = tr("status_word_count",
                chinese=chinese_chars, english=english_words,
                para=paragraphs, lines=lines,
@@ -615,28 +653,57 @@ class MainWindow(QMainWindow):
         editor.update_settings(config_manager.get("editor") or {})
 
     def _new_file(self):
-        self._tab_manager.add_tab(tr("untitled"))
+        editor = self._tab_manager.add_tab(tr("untitled"))
+        if editor:
+            editor.setFocus()
 
-    def _open_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, tr("open_file_title"), "", "Markdown (*.md *.markdown);;All Files (*)")
-        if not path:
-            return
+    @staticmethod
+    def _read_text_file(path: str) -> str:
+        """读取文本文件，兼容 UTF-8(带/不带 BOM) 与中文 Windows 常见的 GBK/GB18030。"""
+        raw = Path(path).read_bytes()
+        for enc in ("utf-8-sig", "utf-8", "gb18030"):
+            try:
+                return raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+        return raw.decode("utf-8", errors="replace")
+
+    @staticmethod
+    def _write_text_file(path: str, text: str) -> None:
+        p = Path(path)
+        tmp = p.with_name(p.name + ".tmp")
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        os.replace(tmp, p)
+
+    def _open_path(self, path: str):
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                content = f.read()
+            content = self._read_text_file(path)
         except Exception as e:
             QMessageBox.warning(self, tr("error_title"), tr("error_open_file", error=str(e)))
             return
-
         editor = self._editor
         tab = self._tab_manager.get_current_tab()
         if editor and tab and not editor.get_markdown() and not tab.file_path:
             editor.setPlainText(content)
+            self._apply_editor_settings(editor)
+            editor.document().setModified(False)
+            editor.document().clearUndoRedoStacks()
             self._tab_manager.set_tab_file_path(path)
+            self._update_window_title()
         else:
             self._tab_manager.add_tab(os.path.basename(path), content)
             self._tab_manager.set_tab_file_path(path)
         self._add_recent_file(path)
+
+    def _open_file(self):
+        start_dir = self._current_base_path() or ""
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("open_file_title"), start_dir,
+            "Markdown (*.md *.markdown *.txt);;All Files (*)")
+        if not path:
+            return
+        self._open_path(path)
 
     def _save(self):
         tab = self._tab_manager.get_current_tab()
@@ -648,23 +715,27 @@ class MainWindow(QMainWindow):
             self._save_as()
 
     def _save_as(self):
-        path, _ = QFileDialog.getSaveFileName(self, tr("save_file_title"), "", "Markdown (*.md);;All Files (*)")
-        if path:
-            self._save_to_path(path)
+        tab = self._tab_manager.get_current_tab()
+        default_path = tab.file_path if tab and tab.file_path else ""
+        path, _ = QFileDialog.getSaveFileName(
+            self, tr("save_file_title"), default_path, "Markdown (*.md);;All Files (*)")
+        if path and self._save_to_path(path):
             self._tab_manager.set_tab_file_path(path)
 
-    def _save_to_path(self, path: str):
+    def _save_to_path(self, path: str) -> bool:
         editor = self._editor
-        if editor:
-            try:
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(editor.get_markdown())
-                editor.document().setModified(False)
-                self._tab_manager._update_tab_display(self._tab_manager.current_index())
-                self._show_autosave_indicator(tr("status_saved"))
-                self._add_recent_file(path)
-            except Exception as e:
-                QMessageBox.warning(self, tr("error_title"), tr("error_save_file", error=str(e)))
+        if not editor:
+            return False
+        try:
+            self._write_text_file(path, editor.get_markdown())
+        except Exception as e:
+            QMessageBox.warning(self, tr("error_title"), tr("error_save_file", error=str(e)))
+            return False
+        editor.document().setModified(False)
+        self._tab_manager._update_tab_display(self._tab_manager.current_index())
+        self._show_autosave_indicator(tr("status_saved"))
+        self._add_recent_file(path)
+        return True
 
     def _auto_save(self):
         if not config_manager.get("editor.auto_save", True):
@@ -673,8 +744,7 @@ class MainWindow(QMainWindow):
         tab = self._tab_manager.get_current_tab()
         if editor and tab and tab.file_path and editor.document().isModified():
             try:
-                with open(tab.file_path, "w", encoding="utf-8") as f:
-                    f.write(editor.get_markdown())
+                self._write_text_file(tab.file_path, editor.get_markdown())
                 editor.document().setModified(False)
                 self._tab_manager._update_tab_display(self._tab_manager.current_index())
                 self._show_autosave_indicator(tr("status_autosaved"))
@@ -730,6 +800,7 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton, QCheckBox
 
         dialog = QDialog(self)
+        dialog.setModal(False)
         dialog.setWindowTitle(tr("find_title"))
         dialog.setMinimumWidth(420)
         dialog.setAttribute(Qt.WA_DeleteOnClose, False)
@@ -765,8 +836,11 @@ class MainWindow(QMainWindow):
         layout.addLayout(btn_layout)
 
         self._find_dialog = dialog
-        self._find_input.setFocus()
         dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        self._find_input.setFocus()
+        self._find_input.selectAll()
 
     def _do_find(self):
         editor = self._editor
@@ -803,10 +877,12 @@ class MainWindow(QMainWindow):
         if not editor:
             return
         md = editor.get_markdown()
+        if not md.strip():
+            self._status_bar.showMessage(tr("status_no_content_copy"), 2000)
+            return
         tmpl = self._template_selector.current_template()
-        html = build_wechat_html(md, tmpl)
-        tab = self._tab_manager.get_current_tab()
-        base = os.path.dirname(tab.file_path) if tab and tab.file_path else None
+        base = self._current_base_path()
+        html = build_wechat_html(md, tmpl, base_path=base)
 
         from core import image_hosting
         if image_hosting.is_enabled() and config_manager.get("image_host.auto_upload_on_export", True):
@@ -823,12 +899,17 @@ class MainWindow(QMainWindow):
         worker = ImageUploadWorker(html, base)
         worker.done.connect(lambda new_html, count: self._on_upload_done(new_html, count))
         worker.error.connect(lambda err: self._on_upload_error(err))
+        worker.finished.connect(lambda w=worker: self._release_upload_worker(w))
         self._upload_workers.append(worker)
         worker.start()
 
+    def _release_upload_worker(self, worker):
+        if worker in self._upload_workers:
+            self._upload_workers.remove(worker)
+        worker.deleteLater()
+
     def _on_upload_done(self, html: str, count: int):
         self.show_progress(False)
-        self._upload_workers.clear()
         copy_rich_text(html, None)
         if count > 0:
             self._status_bar.showMessage(tr("status_images_uploaded", count=count), 5000)
@@ -837,7 +918,6 @@ class MainWindow(QMainWindow):
 
     def _on_upload_error(self, err: str):
         self.show_progress(False)
-        self._upload_workers.clear()
         self._status_bar.showMessage(tr("image_host_upload_failed", error=err), 5000)
 
     def _copy_preview_image(self):
@@ -849,7 +929,8 @@ class MainWindow(QMainWindow):
         if not md.strip():
             self._status_bar.showMessage(tr("status_no_content_copy"), 2000)
             return
-        self._preview.capture_to_clipboard(md)
+        self._preview.capture_to_clipboard(
+            md, self._template_selector.current_template(), self._current_base_path())
         self._status_bar.showMessage(tr("status_copied_image"), 3000)
 
     def _show_export(self):
@@ -863,19 +944,62 @@ class MainWindow(QMainWindow):
         ExportDialog(self, md, tmpl, base).exec()
 
     def _show_settings(self):
+        prev_default_tmpl = config_manager.get("template.default", "default")
         dlg = SettingsDialog(self)
         dlg.setWindowModality(Qt.ApplicationModal)
-        if dlg.exec():
-            self._tab_manager.apply_editor_settings(config_manager.config.get("editor", {}))
-            self._apply_editor_state()
-            self._base_title = tr("app_title")
-            self.setWindowTitle(self._base_title)
-            self._rebuild_menu()
-            self._sync_menu_toggles()
-            self._refresh_ui_text()
+        accepted = dlg.exec()
+        dlg.deleteLater()
+        if accepted:
+            changed = config_manager.get("template.default", "default") != prev_default_tmpl
+            self._apply_settings_changes(switch_template=changed)
+
+    def _apply_settings_changes(self, switch_template: bool = False):
+        """设置保存后，把新配置完整应用到界面与各编辑器。"""
+        self._base_title = tr("app_title")
+        self._apply_theme()
+        editor_cfg = config_manager.get("editor", {}) or {}
+        self._tab_manager.apply_editor_settings(editor_cfg)
+        self._apply_editor_state()
+
+        # 自动保存定时器：更新周期并按开关启停
+        try:
+            interval = max(10, int(config_manager.get("editor.auto_save_interval", 60) or 60))
+        except (TypeError, ValueError):
+            interval = 60
+        self._auto_save_timer.setInterval(interval * 1000)
+        if config_manager.get("editor.auto_save", True):
+            if not self._auto_save_timer.isActive():
+                self._auto_save_timer.start()
+        else:
+            self._auto_save_timer.stop()
+
+        # 仅当用户在设置里显式更改了默认模板时才切换当前模板
+        default_tmpl = config_manager.get("template.default", "default")
+        if switch_template and default_tmpl and self._template_selector.current_template() != default_tmpl:
+            self._template_selector.set_current_template(default_tmpl)
+
+        # 大纲面板显隐
+        if hasattr(self, "_outline_dock"):
+            show_outline = bool(config_manager.get("outline_visible", False))
+            self._outline_dock.setVisible(show_outline)
+            if show_outline and self._editor:
+                self._outline.update_outline(self._editor.get_markdown())
+
+        self._rebuild_menu()
+        self._sync_menu_toggles()
+        self._refresh_ui_text()
+        self._update_window_title()
+        self._update_counts()
+        self._preview_timer.start()
 
     def _rebuild_menu(self):
-        self.menuBar().clear()
+        mb = self.menuBar()
+        for act in list(mb.actions()):
+            menu = act.menu()
+            mb.removeAction(act)
+            if menu is not None:
+                menu.deleteLater()
+            act.deleteLater()
         self._init_menu()
 
     def _refresh_ui_text(self):
@@ -918,20 +1042,45 @@ class MainWindow(QMainWindow):
     def _str_to_area(self, s: str):
         return Qt.RightDockWidgetArea if s == "right" else Qt.LeftDockWidgetArea
 
+    def _md_button_style(self, extra: str = "") -> str:
+        dark = config_manager.get("theme", "light") == "dark"
+        if dark:
+            base = (
+                "QPushButton{background:transparent;color:#a6adc8;border:1px solid #45475a;"
+                "border-radius:3px;padding:3px 8px;font-size:12px;min-width:24px;}"
+                "QPushButton:hover{background:#313244;border-color:#585b70;color:#cdd6f4;}"
+            )
+        else:
+            base = (
+                "QPushButton{background:transparent;color:#666;border:1px solid #ddd;"
+                "border-radius:3px;padding:3px 8px;font-size:12px;min-width:24px;}"
+                "QPushButton:hover{background:#e8e8e8;border-color:#bbb;color:#333;}"
+            )
+        return base + extra
+
     def _apply_theme(self):
         theme = config_manager.get("theme", "light")
-        if theme == "dark":
-            app = QApplication.instance()
-            app.setStyleSheet(DARK_STYLE)
-        else:
-            app = QApplication.instance()
-            app.setStyleSheet(LIGHT_STYLE)
+        dark = theme == "dark"
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(DARK_STYLE if dark else LIGHT_STYLE)
+        if hasattr(self, "_md_buttons"):
+            for btn, extra in self._md_buttons:
+                btn.setStyleSheet(self._md_button_style(extra))
+        if hasattr(self, "_template_label"):
+            self._template_label.setStyleSheet(
+                "color:#a6adc8;font-size:13px;" if dark else "color:#777;font-size:13px;")
+        for i in range(self._tab_manager.count()):
+            tab = self._tab_manager.widget(i)
+            if tab:
+                tab.editor.apply_theme()
 
     def _toggle_theme(self):
         current = config_manager.get("theme", "light")
         new_theme = "dark" if current == "light" else "light"
         config_manager.set("theme", new_theme)
         self._apply_theme()
+        self._preview_timer.start()
 
     def _add_recent_file(self, path: str):
         files = config_manager.get("recent_files", [])
@@ -953,13 +1102,9 @@ class MainWindow(QMainWindow):
 
     def _open_recent(self, path: str):
         if os.path.exists(path):
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    content = f.read()
-            except Exception:
-                return
-            self._tab_manager.add_tab(os.path.basename(path), content)
-            self._tab_manager.set_tab_file_path(path)
+            self._open_path(path)
+        else:
+            self._update_recent_menu()
 
     def _restore_dock_areas(self):
         ai_area = self._str_to_area(config_manager.get("window.ai_dock_area", "left"))
@@ -1015,12 +1160,13 @@ class MainWindow(QMainWindow):
 
     def _find_previous(self):
         editor = self._editor
-        if not editor or not hasattr(self, '_find_input') or not self._find_input or not self._find_input.text():
+        if not editor or not self._find_input or not self._find_input.text():
             return
         case = self._find_case.isChecked()
         whole = self._find_whole.isChecked()
         regex = self._find_regex.isChecked()
-        editor.find_text_ext(self._find_input.text(), case_sensitive=case, whole_word=whole, regex=regex)
+        editor.find_text_ext(self._find_input.text(), case_sensitive=case,
+                             whole_word=whole, regex=regex, backward=True)
 
     def closeEvent(self, event):
         if self._tab_manager.has_unsaved_changes():
@@ -1030,6 +1176,24 @@ class MainWindow(QMainWindow):
             if reply == QMessageBox.No:
                 event.ignore()
                 return
+
+        # 关闭前停止后台线程，避免退出时 QThread 仍在使用已销毁对象
+        try:
+            self._ai_panel.stop()
+        except Exception:
+            pass
+        if self._preview_worker is not None and self._preview_worker.isRunning():
+            self._preview_worker.wait(2000)
+        for worker in list(self._upload_workers):
+            try:
+                worker.wait(2000)
+            except Exception:
+                pass
+        if self._find_dialog is not None:
+            try:
+                self._find_dialog.close()
+            except RuntimeError:
+                pass
 
         updates = {
             "window": {

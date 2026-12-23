@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Any, Dict
@@ -93,21 +94,17 @@ class ConfigManager:
         return copy.deepcopy(DEFAULT_CONFIG)
 
     def save(self) -> bool:
-        try:
-            with self._lock:
-                data = json.dumps(self._config, ensure_ascii=False, indent=2)
-            with open(_config_path(), "w", encoding="utf-8") as f:
-                f.write(data)
-            return True
-        except Exception as e:
-            logger.error(f"Failed to save config: {e}")
-            return False
+        with self._lock:
+            return self._save_locked()
 
     def _save_locked(self) -> bool:
         try:
             data = json.dumps(self._config, ensure_ascii=False, indent=2)
-            with open(_config_path(), "w", encoding="utf-8") as f:
+            path = _config_path()
+            tmp = path.with_name(path.name + ".tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
                 f.write(data)
+            os.replace(tmp, path)
             return True
         except Exception as e:
             logger.error(f"Failed to save config: {e}")
@@ -122,7 +119,7 @@ class ConfigManager:
                     val = val[k]
                 else:
                     return default
-            if isinstance(val, dict):
+            if isinstance(val, (dict, list)):
                 return copy.deepcopy(val)
             return val
 

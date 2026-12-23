@@ -1,4 +1,5 @@
 import json
+import os
 import time
 import uuid
 from pathlib import Path
@@ -8,25 +9,43 @@ from core.logger import get_logger
 
 logger = get_logger("conversation")
 
+# 兼容旧代码的常量；实际读写通过 _conversations_dir() 动态解析。
 CONVERSATIONS_DIR = Path.home() / ".wemark2" / "conversations"
 
 
-def _ensure_dir():
-    CONVERSATIONS_DIR.mkdir(parents=True, exist_ok=True)
+def _conversations_dir() -> Path:
+    return Path.home() / ".wemark2" / "conversations"
+
+
+def _ensure_dir() -> Path:
+    d = _conversations_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def _conv_path(conv_id: str) -> Path:
-    return CONVERSATIONS_DIR / f"{conv_id}.json"
+    # 只允许普通文件名，防止通过对话 id 进行路径穿越
+    safe = Path(str(conv_id)).name
+    return _conversations_dir() / f"{safe}.json"
 
 
 def new_id() -> str:
     return f"conv_{uuid.uuid4().hex[:16]}"
 
 
+def _atomic_write_json(path: Path, data) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
 def list_conversations() -> List[dict]:
-    _ensure_dir()
+    d = _ensure_dir()
     result = []
-    for f in sorted(CONVERSATIONS_DIR.glob("conv_*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+    files = list(d.glob("conv_*.json"))
+    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for f in files:
         try:
             with open(f, "r", encoding="utf-8") as fp:
                 data = json.load(fp)
@@ -74,13 +93,12 @@ def save_conversation(conv_id: str, messages: list, title: str = "") -> bool:
     if not created_at:
         created_at = int(time.time())
     try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump({
-                "id": conv_id,
-                "title": title,
-                "created_at": created_at,
-                "messages": messages,
-            }, f, ensure_ascii=False, indent=2)
+        _atomic_write_json(path, {
+            "id": conv_id,
+            "title": title,
+            "created_at": created_at,
+            "messages": messages,
+        })
         return True
     except Exception as e:
         logger.error(f"Failed to save conversation {conv_id}: {e}")
@@ -95,8 +113,7 @@ def rename_conversation(conv_id: str, new_title: str) -> bool:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         data["title"] = new_title
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        _atomic_write_json(path, data)
         return True
     except Exception as e:
         logger.error(f"Failed to rename conversation {conv_id}: {e}")
@@ -110,6 +127,9 @@ def delete_conversation(conv_id: str):
 
 
 def delete_all():
-    _ensure_dir()
-    for f in CONVERSATIONS_DIR.glob("conv_*.json"):
-        f.unlink()
+    d = _ensure_dir()
+    for f in d.glob("conv_*.json"):
+        try:
+            f.unlink()
+        except OSError as e:
+            logger.error(f"Failed to delete conversation {f}: {e}")

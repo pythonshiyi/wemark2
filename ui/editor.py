@@ -4,18 +4,17 @@ import warnings
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal, QTimer, QMimeData, QPoint
+from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import (
     QTextCursor,
     QTextDocument,
     QTextOption,
     QPainter,
     QColor,
-    QPalette,
     QFont,
     QPen,
     QTextFormat,
-    QKeyEvent,
+    QTextBlockFormat,
     QPixmap,
     QFontMetrics,
 )
@@ -43,6 +42,25 @@ class LineNumberArea(QWidget):
         self._editor._draw_line_numbers(event)
         super().paintEvent(event)
 
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._editor._line_number_press(event.position().y(),
+                                           bool(event.modifiers() & Qt.ShiftModifier))
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() & Qt.LeftButton:
+            self._editor._line_number_drag(event.position().y())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._editor._line_drag_anchor = -1
+        super().mouseReleaseEvent(event)
+
 
 class Editor(QTextEdit):
     scroll_changed = Signal(float)
@@ -65,15 +83,17 @@ class Editor(QTextEdit):
             "(": ")", "[": "]", "{": "}", '"': '"', "*": "*", "_": "_", "`": "`",
             "「": "」", "《": "》", "'": "'", "『": "』", "【": "】",
         }
-        self._current_line_bg = QColor("#e8f4fd")
+        self._dark = _cfg.get("theme", "light") == "dark"
+        self._current_line_bg = QColor("#2a2a3c" if self._dark else "#e8f4fd")
         self._focus_mode = False
         self._typewriter_scroll = False
         self._last_typed = ""
         self._typing = False
         self._line_drag_anchor = -1
+        self._fmt_applied = None
 
         from ui.markdown_highlighter import MarkdownHighlighter
-        self.highlighter = MarkdownHighlighter(self.document())
+        self.highlighter = MarkdownHighlighter(self.document(), dark=self._dark)
 
         self.verticalScrollBar().valueChanged.connect(self._on_scroll)
         self.textChanged.connect(self._on_text_changed)
@@ -99,6 +119,7 @@ class Editor(QTextEdit):
 
     def _on_cursor_moved(self):
         self._highlight_current_line()
+        self._line_number_area.update()
         if not self._typing:
             self._last_typed = ""
         if self._typewriter_scroll:
@@ -115,8 +136,23 @@ class Editor(QTextEdit):
         viewport_height = self.viewport().height()
         sb = self.verticalScrollBar()
         cursor_center = block_rect.top() + block_rect.height() / 2
-        target_center = viewport_height * 0.35
+        try:
+            ratio = float(_cfg.get("typewriter.scroll_position", 0.35))
+        except (TypeError, ValueError):
+            ratio = 0.35
+        ratio = max(0.1, min(0.9, ratio))
+        target_center = viewport_height * ratio
         sb.setValue(int(sb.value() + cursor_center - target_center))
+
+    def apply_theme(self):
+        """主题切换后刷新编辑器配色（高亮器、当前行背景）。"""
+        self._dark = _cfg.get("theme", "light") == "dark"
+        self._current_line_bg = QColor("#2a2a3c" if self._dark else "#e8f4fd")
+        if hasattr(self, "highlighter") and self.highlighter:
+            self.highlighter.set_theme(self._dark)
+        self._highlight_current_line()
+        self._line_number_area.update()
+        self.viewport().update()
 
     def set_on_change_callback(self, cb):
         try:
@@ -171,15 +207,45 @@ class Editor(QTextEdit):
         tab_width = config.get("tab_width")
         if tab_width is not None:
             font = self.font()
-            self.setTabStopDistance(font.horizontalAdvance("0") * tab_width)
+            self.setTabStopDistance(QFontMetrics(font).horizontalAdvance("0") * tab_width)
 
         line_spacing = config.get("line_spacing")
-        if line_spacing is not None:
-            block = self.document().begin()
+        para_spacing = config.get("paragraph_spacing")
+        if line_spacing is not None or para_spacing is not None:
+            bottom_margin = {"compact": 0.0, "normal": 4.0, "loose": 10.0}.get(
+                para_spacing, 4.0)
+            fmt_key = (round(float(line_spacing), 3) if line_spacing is not None else None,
+                       bottom_margin if para_spacing is not None else None)
+            # 避免每次切换标签/重复应用设置时都重写全部 block 格式（会污染撤销栈）
+            first_fmt = self.document().firstBlock().blockFormat()
+            already = (
+                getattr(self, "_fmt_applied", None) == fmt_key
+                and (line_spacing is None
+                     or abs(first_fmt.lineHeight() - float(line_spacing) * 100) < 0.01)
+                and (para_spacing is None
+                     or abs(first_fmt.bottomMargin() - bottom_margin) < 0.01)
+            )
+            if already:
+                self._update_line_number_area()
+                return
+            was_modified = self.document().isModified()
+            doc = self.document()
+            tc = QTextCursor(doc)
+            tc.beginEditBlock()
+            block = doc.begin()
             while block.isValid():
                 fmt = block.blockFormat()
-                fmt.setLineHeight(line_spacing * 100, QTextFormat.LineDistancePercentage)
+                if line_spacing is not None:
+                    fmt.setLineHeight(float(line_spacing) * 100,
+                                      QTextBlockFormat.ProportionalHeight.value)
+                if para_spacing is not None:
+                    fmt.setBottomMargin(bottom_margin)
+                tc.setPosition(block.position())
+                tc.setBlockFormat(fmt)
                 block = block.next()
+            tc.endEditBlock()
+            doc.setModified(was_modified)
+            self._fmt_applied = fmt_key
 
         self._update_line_number_area()
 
@@ -199,9 +265,7 @@ class Editor(QTextEdit):
         cursor_block = self.textCursor().blockNumber()
         scroll_top = self.verticalScrollBar().value()
         viewport_height = self.viewport().height()
-
-        first_visible = max(0, int(scroll_top / max(1, line_height)) - 1)
-        last_visible = min(block_count, int((scroll_top + viewport_height) / max(1, line_height)) + 2)
+        doc_layout = self.document().documentLayout()
 
         if is_dark:
             line_bg = QColor("#2a2a3c")
@@ -219,27 +283,41 @@ class Editor(QTextEdit):
             p.setRenderHint(QPainter.Antialiasing)
             p.fillRect(event.rect(), line_bg)
 
-            for i in range(first_visible, last_visible):
+            # 按实际 block 布局位置定位可见行，兼容自定义行距（不能按字体行高估算）
+            for i in range(block_count):
                 block = self.document().findBlockByNumber(i)
                 if not block.isValid():
                     continue
-                y_pos = int(block.layout().position().y() - scroll_top)
-                if y_pos + line_height < 0 or y_pos > viewport_height:
+                rect = doc_layout.blockBoundingRect(block)
+                y_pos = rect.top() - scroll_top
+                h = rect.height()
+                if y_pos + h < 0:
                     continue
+                if y_pos > viewport_height:
+                    break
+                line1_h = line_height
+                try:
+                    if block.layout() and block.layout().lineCount() > 0:
+                        line1_h = int(block.layout().lineAt(0).height()) or line_height
+                except Exception:
+                    line1_h = line_height
+                if h < 1:
+                    h = line1_h
 
                 num_str = str(i + 1)
                 is_current = (i == cursor_block)
 
                 if is_current:
-                    p.fillRect(0, y_pos, w, line_height, line_bg_current)
+                    p.fillRect(0, int(y_pos), w, int(h), line_bg_current)
                     p.setPen(QPen(num_color_current, 2))
                 else:
                     p.setPen(QPen(num_color, 1))
 
                 num_w = fm.horizontalAdvance(num_str)
+                text_h = min(int(h), line1_h)
                 p.drawText(
-                    w - 10 - num_w, y_pos,
-                    num_w, line_height,
+                    w - 10 - num_w, int(y_pos),
+                    num_w, max(text_h, line_height),
                     Qt.AlignRight | Qt.AlignVCenter,
                     num_str,
                 )
@@ -258,12 +336,18 @@ class Editor(QTextEdit):
         cache_dir = Path.home() / ".wemark2" / "paste_cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        dest = cache_dir / f"img_{ts}.png"
-        pixmap = QPixmap(filepath)
-        if not pixmap.isNull():
-            pixmap.save(str(dest), "PNG")
-        else:
+        suffix = Path(filepath).suffix.lower()
+        if suffix == ".gif":
+            # 保留 GIF 动画，不做 PNG 重编码
+            dest = cache_dir / f"img_{ts}.gif"
             shutil.copy2(filepath, dest)
+        else:
+            dest = cache_dir / f"img_{ts}.png"
+            pixmap = QPixmap(filepath)
+            if not pixmap.isNull():
+                pixmap.save(str(dest), "PNG")
+            else:
+                shutil.copy2(filepath, dest)
 
         from core import image_hosting
         from core.i18n import tr
@@ -308,30 +392,68 @@ class Editor(QTextEdit):
         super().dropEvent(event)
 
     def _line_number_at(self, y: int) -> int:
-        margin = self.viewportMargins().left()
-        if margin <= 0:
+        """根据行号区内的 y 坐标定位 block 序号。"""
+        if self._line_number_width() <= 0:
             return -1
         scroll_top = self.verticalScrollBar().value()
+        layout = self.document().documentLayout()
+        best = -1
+        best_dist = None
         for i in range(self.document().blockCount()):
             block = self.document().findBlockByNumber(i)
             if not block.isValid():
                 continue
-            y_pos = int(block.layout().position().y() - scroll_top)
-            if abs(y_pos - y) < 20:
+            rect = layout.blockBoundingRect(block)
+            top = int(rect.top() - scroll_top)
+            bottom = top + max(1, int(rect.height()))
+            if top <= y <= bottom:
                 return i
-        return -1
+            dist = min(abs(y - top), abs(y - bottom))
+            if best_dist is None or dist < best_dist:
+                best, best_dist = i, dist
+        return best if best_dist is not None and best_dist < 28 else -1
+
+    def _line_number_press(self, y: float, extend_selection: bool = False):
+        block_num = self._line_number_at(int(y))
+        if block_num < 0:
+            return
+        if extend_selection and self._line_drag_anchor >= 0:
+            self._line_drag_to(block_num)
+        else:
+            self._apply_line_selection(block_num, block_num)
+            self._line_drag_anchor = block_num
+
+    def _line_number_drag(self, y: float):
+        if self._line_drag_anchor < 0:
+            return
+        block_num = self._line_number_at(int(y))
+        if block_num >= 0:
+            self._line_drag_to(block_num)
+
+    def _line_drag_to(self, block_num: int):
+        start = min(self._line_drag_anchor, block_num)
+        end = max(self._line_drag_anchor, block_num)
+        self._apply_line_selection(start, end)
+
+    def _apply_line_selection(self, start: int, end: int):
+        start_block = self.document().findBlockByNumber(start)
+        end_block = self.document().findBlockByNumber(end)
+        if not start_block.isValid() or not end_block.isValid():
+            return
+        cursor = QTextCursor(self.document())
+        cursor.setPosition(start_block.position())
+        cursor.setPosition(end_block.position(), QTextCursor.KeepAnchor)
+        cursor.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+        self.setTextCursor(cursor)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             pos = event.position().toPoint()
             margin = self.viewportMargins().left()
             if pos.x() < margin:
-                block_num = self._line_number_at(pos.y() - self.viewport().pos().y())
+                block_num = self._line_number_at(pos.y())
                 if block_num >= 0:
-                    cursor = QTextCursor(self.document().findBlockByNumber(block_num))
-                    cursor.movePosition(QTextCursor.StartOfBlock)
-                    cursor.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
-                    self.setTextCursor(cursor)
+                    self._apply_line_selection(block_num, block_num)
                     self._line_drag_anchor = block_num
                     return
         self._line_drag_anchor = -1
@@ -342,18 +464,9 @@ class Editor(QTextEdit):
             pos = event.position().toPoint()
             margin = self.viewportMargins().left()
             if pos.x() < margin:
-                block_num = self._line_number_at(pos.y() - self.viewport().pos().y())
+                block_num = self._line_number_at(pos.y())
                 if block_num >= 0:
-                    start = min(self._line_drag_anchor, block_num)
-                    end = max(self._line_drag_anchor, block_num)
-                    cursor = QTextCursor(self.document())
-                    start_block = self.document().findBlockByNumber(start)
-                    end_block = self.document().findBlockByNumber(end)
-                    cursor.setPosition(start_block.position())
-                    cursor.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
-                    cursor.setPosition(end_block.position(), QTextCursor.KeepAnchor)
-                    cursor.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
-                    self.setTextCursor(cursor)
+                    self._line_drag_to(block_num)
                     return
         super().mouseMoveEvent(event)
 
@@ -381,22 +494,26 @@ class Editor(QTextEdit):
             if block_count > 1:
                 viewport_height = self.viewport().height()
                 scroll_top = self.verticalScrollBar().value()
-                line_height = QFontMetrics(self.font()).height()
                 focus_alpha = _cfg.get("typewriter.focus_opacity", 160)
                 overlay = QColor(255, 255, 255, focus_alpha) if not is_dark else QColor(0, 0, 0, focus_alpha)
-                first_visible = max(0, int(scroll_top / max(1, line_height)) - 1)
-                last_visible = min(block_count, int((scroll_top + viewport_height) / max(1, line_height)) + 2)
+                doc_layout = self.document().documentLayout()
                 p = QPainter(self.viewport())
                 try:
                     p.setPen(Qt.NoPen)
-                    for i in range(first_visible, last_visible):
+                    for i in range(block_count):
+                        if i == cursor_block:
+                            continue
                         block = self.document().findBlockByNumber(i)
                         if not block.isValid():
                             continue
-                        if i == cursor_block:
+                        rect = doc_layout.blockBoundingRect(block)
+                        y = int(rect.top() - scroll_top)
+                        h = int(rect.height())
+                        if y + h < 0:
                             continue
-                        y = int(block.layout().position().y() - scroll_top)
-                        p.fillRect(0, y, self.viewport().width(), line_height, overlay)
+                        if y > viewport_height:
+                            break
+                        p.fillRect(0, y, self.viewport().width(), max(h, 1), overlay)
                 finally:
                     p.end()
 
@@ -424,9 +541,6 @@ class Editor(QTextEdit):
         return None
 
     def _show_slash_command_menu(self):
-        cursor = self.textCursor()
-        cursor.movePosition(QTextCursor.StartOfBlock)
-        block_text = cursor.block().text()
         line_so_far = self.textCursor().block().text()[:self.textCursor().positionInBlock()]
         line_start = line_so_far[:line_so_far.rfind("/")] if "/" in line_so_far else ""
         if line_start.strip():
@@ -542,27 +656,54 @@ class Editor(QTextEdit):
                     self._insert_image(path)
                 return
 
-        if key_text in self._auto_pairs:
-            self._typing = True
+        auto_pair = _cfg.get("editor.auto_pair", True)
+        if auto_pair and key_text:
             cursor = self.textCursor()
-            if cursor.hasSelection():
-                sel = cursor.selectedText()
-                cursor.insertText(key_text + sel + self._auto_pairs[key_text])
-            else:
-                next_char = ""
-                if cursor.position() < len(self.toPlainText()):
+            closing = self._auto_pairs.get(key_text)
+            next_char = ""
+            prev_char = ""
+            if not cursor.hasSelection():
+                pos = cursor.position()
+                if pos < len(self.toPlainText()):
                     c = QTextCursor(cursor)
                     c.movePosition(QTextCursor.Right, QTextCursor.KeepAnchor)
                     next_char = c.selectedText()
-                if next_char == self._auto_pairs[key_text]:
+                if cursor.positionInBlock() > 0:
+                    c = QTextCursor(cursor)
+                    c.movePosition(QTextCursor.Left, QTextCursor.KeepAnchor)
+                    prev_char = c.selectedText()
+            should_pair = False
+            if closing is not None:
+                if cursor.hasSelection():
+                    should_pair = True
+                elif next_char == closing:
+                    # 光标后面已经是配对的闭符号：直接跳过，避免重复输入
                     cursor.movePosition(QTextCursor.Right)
                     self.setTextCursor(cursor)
+                    return
+                elif key_text == "'" and prev_char.isalnum():
+                    # don't / it's 这类撇号不自动配对
+                    should_pair = False
+                else:
+                    # 仅在空白、行尾或闭合标点前自动补全，避免破坏已有文本
+                    should_pair = (next_char == "" or next_char.isspace()
+                                   or next_char in ")]}>,.;:!?，。；：！？")
+            elif key_text in self._auto_pairs.values() and next_char == key_text:
+                # 输入闭符号时，如果后面已经有同一个闭符号则跳过
+                cursor.movePosition(QTextCursor.Right)
+                self.setTextCursor(cursor)
+                return
+            if should_pair:
+                self._typing = True
+                if cursor.hasSelection():
+                    sel = cursor.selectedText()
+                    cursor.insertText(key_text + sel + self._auto_pairs[key_text])
                 else:
                     cursor.insertText(key_text + self._auto_pairs[key_text])
                     cursor.setPosition(cursor.position() - len(self._auto_pairs[key_text]))
                     self.setTextCursor(cursor)
-            self._typing = False
-            return
+                self._typing = False
+                return
 
         if key == Qt.Key_Tab:
             self._indent()
@@ -578,7 +719,9 @@ class Editor(QTextEdit):
         super().keyPressEvent(event)
         self._typing = False
 
-        if key_text and key_text.isprintable() and not (modifiers & (Qt.ControlModifier | Qt.AltModifier)):
+        if (key_text and key_text.isprintable()
+                and not (modifiers & (Qt.ControlModifier | Qt.AltModifier))
+                and _cfg.get("editor.snippet_expand", True)):
             self._last_typed += key_text
             self._last_typed = self._last_typed[-6:]
             result = self._check_snippet(self._last_typed)
@@ -591,6 +734,13 @@ class Editor(QTextEdit):
                 self.setTextCursor(cursor)
 
     def insertFromMimeData(self, source):
+        if source.hasUrls():
+            local_images = [u.toLocalFile() for u in source.urls()
+                            if u.isLocalFile() and _is_image_file(u.toLocalFile())]
+            if local_images:
+                for path in local_images:
+                    self._insert_image(path)
+                return
         if source.hasImage():
             image = source.imageData()
             if image:
@@ -615,7 +765,15 @@ class Editor(QTextEdit):
                     return
         super().insertFromMimeData(source)
 
+    def _indent_unit(self) -> str:
+        try:
+            width = int(_cfg.get("editor.tab_width", 4) or 4)
+        except (TypeError, ValueError):
+            width = 4
+        return " " * max(2, min(8, width))
+
     def _indent(self):
+        unit = self._indent_unit()
         cursor = self.textCursor()
         if cursor.hasSelection():
             start = cursor.selectionStart()
@@ -632,12 +790,24 @@ class Editor(QTextEdit):
                 block = self.document().findBlockByNumber(i)
                 tc = QTextCursor(block)
                 tc.movePosition(QTextCursor.StartOfBlock)
-                tc.insertText("    ")
+                tc.insertText(unit)
             cursor.endEditBlock()
         else:
-            cursor.insertText("    ")
+            cursor.insertText(unit)
 
     def _unindent(self):
+        width = len(self._indent_unit())
+        pattern = re.compile(r"^(?:\t| {1,%d})" % width)
+
+        def _strip_block(block):
+            text = block.text()
+            m = pattern.match(text)
+            if m:
+                tc = QTextCursor(block)
+                tc.movePosition(QTextCursor.StartOfBlock)
+                tc.movePosition(QTextCursor.Right, QTextCursor.KeepAnchor, m.end())
+                tc.removeSelectedText()
+
         cursor = self.textCursor()
         if cursor.hasSelection():
             start = cursor.selectionStart()
@@ -652,25 +822,10 @@ class Editor(QTextEdit):
             cursor.beginEditBlock()
             for i in range(sb, eb + 1):
                 block = self.document().findBlockByNumber(i)
-                text = block.text()
-                for prefix in ("    ", "\t"):
-                    if text.startswith(prefix):
-                        tc = QTextCursor(block)
-                        tc.movePosition(QTextCursor.StartOfBlock)
-                        tc.movePosition(QTextCursor.Right, QTextCursor.KeepAnchor, len(prefix))
-                        tc.removeSelectedText()
-                        break
+                _strip_block(block)
             cursor.endEditBlock()
         else:
-            block = cursor.block()
-            text = block.text()
-            for prefix in ("    ", "\t"):
-                if text.startswith(prefix):
-                    tc = QTextCursor(block)
-                    tc.movePosition(QTextCursor.StartOfBlock)
-                    tc.movePosition(QTextCursor.Right, QTextCursor.KeepAnchor, len(prefix))
-                    tc.removeSelectedText()
-                    break
+            _strip_block(cursor.block())
 
     def _smart_return(self, event):
         cursor = self.textCursor()
@@ -724,32 +879,42 @@ class Editor(QTextEdit):
     def find_text(self, text: str, case_sensitive=False) -> bool:
         return self.find_text_ext(text, case_sensitive=case_sensitive)
 
-    def find_text_ext(self, text: str, case_sensitive=False, whole_word=False, regex=False) -> bool:
+    def find_text_ext(self, text: str, case_sensitive=False, whole_word=False,
+                      regex=False, backward=False) -> bool:
+        if not text:
+            return False
         if regex:
             try:
                 flags = 0
                 if not case_sensitive:
                     flags = re.IGNORECASE
-                pattern = re.compile(text, flags)
+                pattern_src = r'\b(?:' + text + r')\b' if whole_word else text
+                pattern = re.compile(pattern_src, flags)
                 content = self.toPlainText()
+                matches = list(pattern.finditer(content))
+                if not matches:
+                    return False
                 cursor = self.textCursor()
-                start_pos = cursor.selectionStart() if cursor.hasSelection() else cursor.position()
-                search_start = start_pos if start_pos < len(content) else 0
-                remainder = content[search_start:]
-                m = pattern.search(remainder)
-                if m:
-                    abs_pos = search_start + m.start()
-                    cursor.setPosition(abs_pos)
-                    cursor.movePosition(QTextCursor.Right, QTextCursor.KeepAnchor, m.end() - m.start())
-                    self.setTextCursor(cursor)
-                    return True
-                m = pattern.search(content)
-                if m:
-                    cursor.setPosition(m.start())
-                    cursor.movePosition(QTextCursor.Right, QTextCursor.KeepAnchor, m.end() - m.start())
-                    self.setTextCursor(cursor)
-                    return True
-                return False
+                target = None
+                if backward:
+                    sel_start = cursor.selectionStart()
+                    for m in matches:
+                        if m.end() <= sel_start:
+                            target = m
+                    if target is None:
+                        target = matches[-1]
+                else:
+                    search_start = cursor.selectionEnd() if cursor.hasSelection() else cursor.position()
+                    for m in matches:
+                        if m.start() >= search_start:
+                            target = m
+                            break
+                    if target is None:
+                        target = matches[0]
+                cursor.setPosition(target.start())
+                cursor.setPosition(target.end(), QTextCursor.KeepAnchor)
+                self.setTextCursor(cursor)
+                return True
             except re.error:
                 return False
 
@@ -759,63 +924,91 @@ class Editor(QTextEdit):
         if whole_word:
             flags |= QTextDocument.FindFlag.FindWholeWords
         cursor = self.textCursor()
-        found = self.document().find(text, cursor, flags)
-        if not found.isNull():
-            self.setTextCursor(found)
-            return True
-        start = QTextCursor(self.document())
-        start.movePosition(QTextCursor.Start)
-        found = self.document().find(text, start, flags)
+        if backward:
+            flags |= QTextDocument.FindFlag.FindBackward
+            if cursor.hasSelection():
+                cursor.setPosition(cursor.selectionStart())
+            found = self.document().find(text, cursor, flags)
+            if found.isNull():
+                end = QTextCursor(self.document())
+                end.movePosition(QTextCursor.End)
+                found = self.document().find(text, end, flags)
+        else:
+            found = self.document().find(text, cursor, flags)
+            if found.isNull():
+                start = QTextCursor(self.document())
+                start.movePosition(QTextCursor.Start)
+                found = self.document().find(text, start, flags)
         if not found.isNull():
             self.setTextCursor(found)
             return True
         return False
 
-    def find_replace_one(self, find_text: str, replace_text: str, case_sensitive=False, whole_word=False, regex=False) -> bool:
-        if self.find_text_ext(find_text, case_sensitive=case_sensitive, whole_word=whole_word, regex=regex):
-            self.textCursor().insertText(replace_text)
+    @staticmethod
+    def _unescape_replacement(replace_text: str) -> str:
+        return replace_text.replace("\\n", "\n").replace("\\t", "\t")
+
+    def find_replace_one(self, find_text: str, replace_text: str, case_sensitive=False,
+                         whole_word=False, regex=False) -> bool:
+        if self.find_text_ext(find_text, case_sensitive=case_sensitive,
+                              whole_word=whole_word, regex=regex):
+            cursor = self.textCursor()
+            if regex:
+                # 支持 \1..\9 等分组引用
+                import re as _re
+                flags = 0 if case_sensitive else _re.IGNORECASE
+                pattern_src = r'\b(?:' + find_text + r')\b' if whole_word else find_text
+                try:
+                    m = _re.compile(pattern_src, flags).match(
+                        self.toPlainText(), cursor.selectionStart())
+                    if m is not None and m.end() != cursor.selectionEnd():
+                        m = None
+                except _re.error:
+                    m = None
+                if m:
+                    try:
+                        replacement = m.expand(replace_text)
+                    except _re.error:
+                        replacement = self._unescape_replacement(replace_text)
+                else:
+                    replacement = self._unescape_replacement(replace_text)
+                cursor.insertText(replacement)
+            else:
+                cursor.insertText(self._unescape_replacement(replace_text))
             return True
         return False
 
-    def find_replace_all(self, find_text: str, replace_text: str, case_sensitive=False, whole_word=False, regex=False) -> int:
+    def find_replace_all(self, find_text: str, replace_text: str, case_sensitive=False,
+                         whole_word=False, regex=False) -> int:
+        if not find_text:
+            return 0
+        text = self.toPlainText()
         if regex:
             try:
-                flags = 0
-                if not case_sensitive:
-                    flags = re.IGNORECASE
-                text = self.toPlainText()
-                pattern = re.compile(find_text, flags)
-                new_text, count = pattern.subn(replace_text.replace("\\n", "\n").replace("\\t", "\t"), text)
-                if count > 0:
-                    cursor = self.textCursor()
-                    cursor.beginEditBlock()
-                    cursor.select(QTextCursor.Document)
-                    cursor.insertText(new_text)
-                    cursor.endEditBlock()
-                return count
+                flags = 0 if case_sensitive else re.IGNORECASE
+                pattern_src = r'\b(?:' + find_text + r')\b' if whole_word else find_text
+                pattern = re.compile(pattern_src, flags)
+                new_text, count = pattern.subn(
+                    self._unescape_replacement(replace_text), text)
             except re.error:
                 return 0
-
-        text = self.toPlainText()
-        if case_sensitive:
-            count = text.count(find_text)
         else:
-            count = text.lower().count(find_text.lower())
-        if whole_word:
-            flags = 0 if case_sensitive else re.IGNORECASE
-            count = len(re.findall(r'\b' + re.escape(find_text) + r'\b', text, flags))
+            replacement = self._unescape_replacement(replace_text)
+            if whole_word:
+                flags = 0 if case_sensitive else re.IGNORECASE
+                pattern = re.compile(r'\b' + re.escape(find_text) + r'\b', flags)
+                new_text, count = pattern.subn(lambda _m: replacement, text)
+            elif case_sensitive:
+                count = text.count(find_text)
+                new_text = text.replace(find_text, replacement)
+            else:
+                pattern = re.compile(re.escape(find_text), re.IGNORECASE)
+                new_text, count = pattern.subn(lambda _m: replacement, text)
         if count > 0:
             cursor = self.textCursor()
             cursor.beginEditBlock()
             cursor.select(QTextCursor.Document)
-            if whole_word:
-                flags = 0 if case_sensitive else re.IGNORECASE
-                result = re.sub(r'\b' + re.escape(find_text) + r'\b', replace_text, text, flags=flags)
-            elif case_sensitive:
-                result = text.replace(find_text, replace_text)
-            else:
-                result = re.sub(re.escape(find_text), replace_text, text, flags=re.IGNORECASE)
-            cursor.insertText(result)
+            cursor.insertText(new_text)
             cursor.endEditBlock()
         return count
 
@@ -826,8 +1019,23 @@ class Editor(QTextEdit):
 
     def apply_heading(self, level=1):
         cursor = self.textCursor()
-        cursor.movePosition(QTextCursor.StartOfBlock)
+        block = cursor.block()
+        text = block.text()
+        m = re.match(r"^(#{1,6})\s+", text)
+        cursor.beginEditBlock()
+        if m:
+            existing = len(m.group(1))
+            tc = QTextCursor(block)
+            tc.movePosition(QTextCursor.StartOfBlock)
+            tc.movePosition(QTextCursor.Right, QTextCursor.KeepAnchor, m.end())
+            tc.removeSelectedText()
+            if existing == level:
+                cursor.endEditBlock()
+                return
+            cursor = self.textCursor()
+            cursor.movePosition(QTextCursor.StartOfBlock)
         cursor.insertText("#" * level + " ")
+        cursor.endEditBlock()
 
     def apply_quote(self):
         cursor = self.textCursor()
@@ -839,7 +1047,14 @@ class Editor(QTextEdit):
             cursor.insertText("> ")
 
     def apply_list(self, ordered=False):
-        self.textCursor().insertText("\n" + ("1. " if ordered else "- "))
+        marker = "1. " if ordered else "- "
+        cursor = self.textCursor()
+        block_text = cursor.block().text()
+        if not block_text.strip():
+            cursor.movePosition(QTextCursor.StartOfBlock)
+            cursor.insertText(marker)
+        else:
+            cursor.insertText("\n" + marker)
 
     def apply_link(self):
         cursor = self.textCursor()
@@ -1029,7 +1244,11 @@ class Editor(QTextEdit):
 
     def reset_zoom(self):
         font = self.font()
-        font.setPointSize(16)
+        try:
+            size = int(_cfg.get("editor.font_size", 16) or 16)
+        except (TypeError, ValueError):
+            size = 16
+        font.setPointSize(size)
         self.setFont(font)
         self._update_line_number_area()
 

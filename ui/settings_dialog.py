@@ -1,9 +1,8 @@
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QTabWidget, QWidget,
     QLabel, QLineEdit, QSpinBox, QComboBox, QDoubleSpinBox,
     QPushButton, QFormLayout, QGroupBox, QCheckBox, QMessageBox,
-    QPlainTextEdit, QSlider,
+    QPlainTextEdit,
 )
 from PySide6.QtGui import QFont
 
@@ -409,48 +408,54 @@ class SettingsDialog(QDialog):
         self._on_uploader_changed(self._ih_uploader.currentIndex())
 
     def _save(self):
-        c = config_manager
-        c.set("ai.api_key", self._ai_key.text())
-        c.set("ai.base_url", self._ai_url.text())
-        c.set("ai.model", self._ai_model.currentText())
-        c.set("ai.reasoning_effort", self._ai_reasoning.currentData())
-        c.set("ai.thinking_enabled", self._ai_thinking.isChecked())
-        c.set("ai.temperature", self._ai_temp.value())
-        c.set("ai.top_p", self._ai_top_p.value())
-        c.set("ai.max_tokens", self._ai_max_tokens.value())
-        c.set("ai.max_conversation_turns", self._ai_max_turns.value())
-
-        c.set("editor.font_family", self._font_family.currentText())
-        c.set("editor.font_size", self._font_size.value())
-        c.set("editor.line_spacing", self._line_spacing.value())
-        c.set("editor.tab_width", self._tab_width.value())
-        c.set("editor.word_wrap", self._word_wrap.isChecked())
-        c.set("editor.auto_pair", self._auto_pair.isChecked())
-        c.set("editor.snippet_expand", self._snippet_expand.isChecked())
-        c.set("editor.show_line_numbers", self._show_line_nums.isChecked())
-        c.set("editor.paragraph_spacing", self._para_spacing.currentData())
-        c.set("editor.auto_save", self._auto_save.isChecked())
-        c.set("editor.auto_save_interval", self._auto_save_interval.value())
-
-        c.set("typewriter.focus_mode", self._focus_default.isChecked())
-        c.set("typewriter.focus_opacity", self._focus_opacity.value())
-        c.set("typewriter.typewriter_scroll", self._scroll_default.isChecked())
-        c.set("typewriter.scroll_position", self._scroll_pos.value() / 100.0)
-
-        c.set("template.default", self._default_template.currentData())
-        c.set("template.custom_css", self._custom_css.toPlainText())
-
-        c.set("language", self._language.currentData())
-        c.set("theme", self._theme.currentData())
-        c.set("outline_visible", self._outline_default.isChecked())
-
-        c.set("image_host.uploader", self._ih_uploader.currentData())
-        c.set("image_host.custom_url", self._ih_custom_url.text())
-        c.set("image_host.custom_field", self._ih_custom_field.text())
-        c.set("image_host.auto_upload_on_insert", self._ih_auto_insert.isChecked())
-        c.set("image_host.auto_upload_on_export", self._ih_auto_export.isChecked())
+        updates = {
+            "ai": {
+                "api_key": self._ai_key.text().strip(),
+                "base_url": self._ai_url.text().strip(),
+                "model": self._ai_model.currentText().strip() or "deepseek-v4-flash",
+                "reasoning_effort": self._ai_reasoning.currentData(),
+                "thinking_enabled": self._ai_thinking.isChecked(),
+                "temperature": self._ai_temp.value(),
+                "top_p": self._ai_top_p.value(),
+                "max_tokens": self._ai_max_tokens.value(),
+                "max_conversation_turns": self._ai_max_turns.value(),
+            },
+            "editor": {
+                "font_family": self._font_family.currentText(),
+                "font_size": self._font_size.value(),
+                "line_spacing": self._line_spacing.value(),
+                "tab_width": self._tab_width.value(),
+                "word_wrap": self._word_wrap.isChecked(),
+                "auto_pair": self._auto_pair.isChecked(),
+                "snippet_expand": self._snippet_expand.isChecked(),
+                "show_line_numbers": self._show_line_nums.isChecked(),
+                "paragraph_spacing": self._para_spacing.currentData(),
+                "auto_save": self._auto_save.isChecked(),
+                "auto_save_interval": self._auto_save_interval.value(),
+            },
+            "typewriter": {
+                "focus_mode": self._focus_default.isChecked(),
+                "focus_opacity": self._focus_opacity.value(),
+                "typewriter_scroll": self._scroll_default.isChecked(),
+                "scroll_position": self._scroll_pos.value() / 100.0,
+            },
+            "template": {
+                "default": self._default_template.currentData(),
+                "custom_css": self._custom_css.toPlainText(),
+            },
+            "language": self._language.currentData(),
+            "theme": self._theme.currentData(),
+            "outline_visible": self._outline_default.isChecked(),
+            "image_host": {
+                "uploader": self._ih_uploader.currentData(),
+                "custom_url": self._ih_custom_url.text().strip(),
+                "custom_field": self._ih_custom_field.text().strip() or "file",
+                "auto_upload_on_insert": self._ih_auto_insert.isChecked(),
+                "auto_upload_on_export": self._ih_auto_export.isChecked(),
+            },
+        }
+        config_manager.update(updates)
         set_language(self._language.currentData())
-
         ai_client.reload()
         self.accept()
 
@@ -465,6 +470,11 @@ class SettingsDialog(QDialog):
             return
 
         from openai import OpenAI
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtGui import QCursor
+        from PySide6.QtCore import Qt as _Qt
+        QApplication.setOverrideCursor(QCursor(_Qt.WaitCursor))
+        QApplication.processEvents()
         try:
             client = OpenAI(api_key=api_key, base_url=base_url, timeout=15.0)
             model = self._ai_model.currentText() or "deepseek-v4-flash"
@@ -472,10 +482,12 @@ class SettingsDialog(QDialog):
             kwargs = dict(
                 model=model,
                 input=[{"role": "user", "content": "Hi"}],
-                max_output_tokens=10,
+                max_output_tokens=16,
             )
             kwargs["reasoning"] = {"effort": self._ai_reasoning.currentData() or "high" if thinking else "none"}
             client.responses.create(**kwargs)
+            QApplication.restoreOverrideCursor()
             QMessageBox.information(self, tr("settings_test_conn"), tr("settings_test_ok"))
         except Exception as e:
+            QApplication.restoreOverrideCursor()
             QMessageBox.warning(self, tr("settings_test_conn"), tr("settings_test_fail").format(error=str(e)))

@@ -1,9 +1,32 @@
+import copy
 import json
 import shutil
 import tempfile
 from pathlib import Path
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolate_app_home(tmp_path, monkeypatch):
+    """所有测试默认使用临时 HOME，避免读写真实 ~/.wemark2（配置、对话、图床缓存）。"""
+    home = tmp_path / "home"
+    (home / ".wemark2").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+
+    from core import config as config_module
+    from core.config import DEFAULT_CONFIG
+    monkeypatch.setattr(config_module.config_manager, "_config",
+                        copy.deepcopy(DEFAULT_CONFIG))
+
+    from core import image_hosting
+    image_hosting._cache.clear()
+    image_hosting._cache_loaded = False
+
+    from core.prompt_manager import prompt_manager
+    monkeypatch.setattr(prompt_manager, "_loaded", False)
+    monkeypatch.setattr(prompt_manager, "_custom", [])
+    yield
 
 
 @pytest.fixture

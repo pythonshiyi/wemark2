@@ -1,6 +1,7 @@
+import os
 from pathlib import Path
 
-from PySide6.QtCore import QUrl, Signal, QObject, QThread
+from PySide6.QtCore import QUrl, Signal, QObject, QThread, QTimer
 from PySide6.QtGui import QPixmap, QPainter, QColor, QTextDocument
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QApplication
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -9,21 +10,26 @@ from PySide6.QtWebChannel import QWebChannel
 
 from core.config import config_manager as _cfg
 from core.logger import get_logger
-from core.renderer import render_html, render_full_page, strip_max_width, _fix_local_image_paths
+from core.renderer import (
+    render_full_page, strip_max_width, _fix_local_image_paths,
+    build_export_html, _get_extra_css, _load_template,
+)
 
 
 class PreviewRenderWorker(QThread):
     rendered = Signal(int, str)
 
-    def __init__(self, markdown: str, template: str, gen: int, parent=None):
+    def __init__(self, markdown: str, template: str, gen: int, parent=None,
+                 base_path: str = None):
         super().__init__(parent)
         self._markdown = markdown
         self._template = template
         self._gen = gen
+        self._base_path = base_path
 
     def run(self):
         try:
-            html = render_full_page(self._markdown, self._template)
+            html = render_full_page(self._markdown, self._template, self._base_path)
             self.rendered.emit(self._gen, html)
         except Exception as e:
             get_logger("preview").error(f"Preview render failed: {e}", exc_info=True)
@@ -65,14 +71,21 @@ class Preview(QWidget):
         settings.setAttribute(QWebEngineSettings.ErrorPageEnabled, False)
 
         self._current_template = _cfg.get("template.last_used", "default")
+        self._scroll_pct = 0.0
+        self._restore_scroll = False
         self._webview.loadFinished.connect(self._on_page_loaded)
         self._webview.setHtml(self._full_page_html(""))
 
     def _on_page_loaded(self, ok: bool):
         if ok:
             self._inject_scroll_js()
+            if self._restore_scroll and self._scroll_pct > 0:
+                # 重新渲染后保持滚动位置，避免编辑时预览跳回顶部
+                QTimer.singleShot(0, lambda: self.set_scroll_percent(self._scroll_pct))
+            self._restore_scroll = False
 
     def _on_web_scroll(self, pct: float):
+        self._scroll_pct = pct
         self.scroll_percent_changed.emit(pct)
 
     def _full_page_html(self, markdown: str) -> str:
@@ -98,37 +111,53 @@ class Preview(QWidget):
         )
         return html.replace("</head>", dark_css + "</head>", 1)
 
-    def render(self, markdown: str, template_name: str = None):
+    def render(self, markdown: str, template_name: str = None, base_path: str = None):
         if template_name is not None:
             self._current_template = template_name
-        self.display_html(self._full_page_html(markdown))
+        html = render_full_page(markdown, self._current_template, base_path)
+        self.display_html(html, base_path)
 
-    def display_html(self, html: str):
+    def display_html(self, html: str, base_path: str = None):
         html = self._apply_theme_css(html)
-        home = Path.home()
-        base_url = QUrl.fromLocalFile(str(home / ".wemark2"))
-        self._webview.setHtml(html, base_url)
+        if base_path:
+            base_dir = base_path if os.path.isdir(base_path) else os.path.dirname(base_path)
+            if not base_dir:
+                base_dir = str(Path.home() / ".wemark2")
+        else:
+            base_dir = str(Path.home() / ".wemark2")
+        self._restore_scroll = self._scroll_pct > 0
+        self._webview.setHtml(html, QUrl.fromLocalFile(base_dir))
 
-    def capture_to_clipboard(self, markdown: str):
-        html = render_html(markdown, self._current_template)
-        self._render_to_clipboard(html)
+    def capture_to_clipboard(self, markdown: str, template_name: str = None,
+                             base_path: str = None):
+        """把 Markdown 按当前模板渲染为长图并复制到剪贴板。"""
+        tmpl = template_name or self._current_template
+        full_html = build_export_html(markdown, tmpl, self.IMG_WIDTH, base_path)
+        self._draw_html_to_clipboard(full_html)
 
     def _render_to_clipboard(self, body_html: str):
-        from core.renderer import _load_template
-
+        """兼容旧接口：传入已渲染的正文 HTML 并附加当前模板样式后复制。"""
         body_html = _fix_local_image_paths(body_html)
-        template = _load_template(self._current_template)
-        page_style = template.get("_page_style", "")
-        page_style = strip_max_width(page_style)
-
+        template = _load_template(self._current_template) or {}
+        page_style = strip_max_width(template.get("_page_style", ""))
+        extra_css = _get_extra_css(template) if template else ""
+        custom = _cfg.get("template.custom_css", "")
+        styles = (f"html,body{{margin:0;padding:0;}}"
+                  f"body{{width:{self.IMG_WIDTH}px;{page_style}}}"
+                  f"img{{display:block;margin-left:auto;margin-right:auto;max-width:100%;}}")
+        if extra_css:
+            styles += "\n" + extra_css
+        if custom:
+            styles += "\n" + custom
         full_html = (
-            f"<html><head><meta charset='utf-8'><style>"
-            f"body {{ width:{self.IMG_WIDTH}px; {page_style} }}"
-            f"</style></head><body>{body_html}</body></html>"
+            f"<html><head><meta charset='utf-8'><style>{styles}</style></head>"
+            f"<body>{body_html}</body></html>"
         )
+        self._draw_html_to_clipboard(full_html)
 
+    def _draw_html_to_clipboard(self, full_html: str):
         doc = QTextDocument()
-        doc.setDefaultFont(self._webview.font())
+        doc.setDefaultFont(self.font())
         doc.setHtml(full_html)
         doc.setTextWidth(self.IMG_WIDTH)
 

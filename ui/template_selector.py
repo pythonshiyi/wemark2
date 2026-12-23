@@ -49,10 +49,18 @@ class TemplateSelector(QComboBox):
         self._loading = True
         current = self.currentData()
         self.clear()
-        for name in TEMPLATE_ORDER:
+        names = list(TEMPLATE_ORDER)
+        try:
+            from core.renderer import get_template_names
+            for extra in get_template_names():
+                if extra not in names:
+                    names.append(extra)
+        except Exception:
+            pass
+        for name in names:
             label = TEMPLATE_LABELS.get(name, name)
             self.addItem(label, name)
-        if current and current in TEMPLATE_ORDER:
+        if current and current in names:
             self.set_current_template(current)
         self._loading = False
 

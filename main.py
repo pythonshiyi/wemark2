@@ -1,7 +1,7 @@
 import sys
 import traceback
 
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication
 
 from ui.main_window import MainWindow
 from core.logger import get_logger

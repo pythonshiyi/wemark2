@@ -1,6 +1,5 @@
 import re
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QTreeWidget, QTreeWidgetItem
 
 
@@ -35,7 +34,14 @@ class OutlinePanel(QWidget):
         lines = markdown.split("\n")
         stack = [(0, self._tree.invisibleRootItem())]  # (level, parent_item)
 
+        in_fence = False
         for line_num, line in enumerate(lines, 1):
+            stripped = line.lstrip()
+            if stripped.startswith(("```", "~~~")):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
             m = re.match(r'^(#{1,6})\s+(.+?)(?:\s+#+)?$', line)
             if not m:
                 continue

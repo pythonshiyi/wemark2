@@ -4,6 +4,8 @@ import re
 import threading
 import urllib.parse
 from pathlib import Path
+from typing import Optional
+from urllib.request import url2pathname
 
 import httpx
 
@@ -12,35 +14,47 @@ from core.logger import get_logger
 
 logger = get_logger("image_hosting")
 
+# 保留模块级常量以兼容旧代码；实际读写时通过 _cache_file() 动态解析，
+# 这样修改 Path.home()（测试隔离、便携模式）后缓存位置也能随之变化。
 CACHE_FILE = Path.home() / ".wemark2" / "image_host_cache.json"
 
 _cache_loaded = False
 _cache: dict = {}
-_lock = threading.Lock()
+_lock = threading.RLock()
 
-_LOCAL_SRC_RE = re.compile(r'src="([^"]*)"')
-_SKIP_SRC_PREFIXES = ("http://", "https://", "data:", "file://")
+# 同时匹配单引号与双引号形式的 src 属性
+_LOCAL_SRC_RE = re.compile(r'src=(["\'])([^"\']*)\1')
+_SKIP_SRC_PREFIXES = ("http://", "https://", "data:", "blob:", "about:")
+
+
+def _cache_file() -> Path:
+    return Path.home() / ".wemark2" / "image_host_cache.json"
 
 
 def _load_cache():
     global _cache_loaded
-    if _cache_loaded:
-        return
-    try:
-        if CACHE_FILE.exists():
-            with open(CACHE_FILE, "r", encoding="utf-8") as f:
-                _cache.update(json.load(f))
-    except Exception as e:
-        logger.error(f"Failed to load image host cache: {e}")
-    finally:
-        _cache_loaded = True
+    with _lock:
+        if _cache_loaded:
+            return
+        try:
+            path = _cache_file()
+            if path.exists():
+                with open(path, "r", encoding="utf-8") as f:
+                    _cache.update(json.load(f))
+        except Exception as e:
+            logger.error(f"Failed to load image host cache: {e}")
+        finally:
+            _cache_loaded = True
 
 
 def _save_cache():
     try:
-        CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(CACHE_FILE, "w", encoding="utf-8") as f:
+        path = _cache_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(_cache, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
     except Exception as e:
         logger.error(f"Failed to save image host cache: {e}")
 
@@ -59,8 +73,9 @@ def clear_cache():
         _cache.clear()
         _cache_loaded = True
         try:
-            if CACHE_FILE.exists():
-                CACHE_FILE.unlink()
+            path = _cache_file()
+            if path.exists():
+                path.unlink()
         except Exception:
             pass
 
@@ -141,24 +156,40 @@ def upload_with_cache(path: str, timeout: float = 30.0) -> str:
     return url
 
 
+def _resolve_local_path(src: str, base_path: Optional[str]) -> Optional[Path]:
+    """把 img 的 src 解析为本地文件路径；支持 file:// URI 与相对路径。"""
+    if not src:
+        return None
+    if src.startswith(_SKIP_SRC_PREFIXES):
+        return None
+    if src.startswith("file://"):
+        parsed = urllib.parse.urlparse(src)
+        # Windows 下 file:///E:/xx 的 path 是 /E:/xx，url2pathname 会还原为 E:\xx
+        raw = url2pathname(urllib.parse.unquote(parsed.path))
+        if parsed.netloc and parsed.netloc not in ("", "localhost"):
+            raw = f"//{parsed.netloc}{raw.replace(chr(92), '/')}"
+        return Path(raw)
+    p = Path(urllib.parse.unquote(src))
+    if not p.is_absolute() and base_path:
+        p = Path(base_path) / p
+    return p
+
+
 def replace_local_images(html: str, base_path: str = None, timeout: float = 30.0) -> tuple:
     uploaded = 0
     failed = 0
 
     def _repl(m: re.Match) -> str:
         nonlocal uploaded, failed
-        src = m.group(1)
-        if not src or src.startswith(_SKIP_SRC_PREFIXES):
-            return m.group(0)
-        p = Path(urllib.parse.unquote(src))
-        if not p.is_absolute():
-            p = Path(base_path) / p if base_path else p
-        if not p.exists():
+        quote = m.group(1)
+        src = m.group(2)
+        p = _resolve_local_path(src, base_path)
+        if p is None or not p.exists():
             return m.group(0)
         try:
             url = upload_with_cache(str(p), timeout)
             uploaded += 1
-            return m.group(0).replace(f'src="{src}"', f'src="{url}"', 1)
+            return f'src={quote}{url}{quote}'
         except Exception as e:
             failed += 1
             logger.error(f"Upload failed for {p}: {e}")

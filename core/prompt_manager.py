@@ -599,8 +599,11 @@ class PromptManager:
         fp.parent.mkdir(parents=True, exist_ok=True)
         try:
             data = [p.to_dict() for p in self._custom]
-            with open(fp, "w", encoding="utf-8") as f:
+            tmp = fp.with_name(fp.name + ".tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
+            import os
+            os.replace(tmp, fp)
         except Exception as e:
             logger.error(f"Failed to save prompts: {e}")
 
@@ -695,6 +698,7 @@ class PromptManager:
         return [p for p in self.all() if p.is_favorite]
 
     def toggle_favorite(self, prompt_id: str) -> bool:
+        self._ensure_loaded()
         for p in self._custom:
             if p.id == prompt_id:
                 p.is_favorite = not p.is_favorite
@@ -709,7 +713,11 @@ class PromptManager:
                 data = json.load(f)
             items = data if isinstance(data, list) else [data]
             for item in items:
+                if not isinstance(item, dict):
+                    continue
                 p = Prompt.from_dict(item)
+                if not p.name and not p.content:
+                    continue
                 p.id = self._new_id()
                 p.is_builtin = False
                 if not p.created_at:

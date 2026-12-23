@@ -160,13 +160,16 @@ def strip_max_width(css_text: str) -> str:
     return re.sub(r'max-width\s*:\s*\d+px\s*;?\s*', '', css_text)
 
 
-def _fix_local_image_paths(html: str) -> str:
+def _fix_local_image_paths(html: str, base_path: str = None) -> str:
+    """把本地图片的 src 转为 file:// URI：绝对路径直接转，相对路径基于 base_path 解析。"""
     def _fix(m):
         src = m.group(1)
-        if not src or src.startswith(("http://", "https://", "data:", "file://")):
+        if not src or src.startswith(("http://", "https://", "data:", "file://", "blob:", "about:")):
             return m.group(0)
         decoded = urllib.parse.unquote(src)
         p = Path(decoded)
+        if not p.is_absolute() and base_path:
+            p = Path(base_path) / p
         if p.is_absolute() and p.exists():
             return m.group(0).replace(f'src="{src}"', f'src="{p.as_uri()}"', 1)
         return m.group(0)
@@ -182,7 +185,14 @@ def _expand_toc(markdown_text: str) -> str:
         return markdown_text
     headings = []
     seen_anchors = {}
+    in_fence = False
     for line in markdown_text.split("\n"):
+        stripped = line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
         m = re.match(r'^(#{1,6})\s+(.+?)(?:\s+#+)?$', line)
         if m:
             level = len(m.group(1))
@@ -224,7 +234,7 @@ def _add_heading_ids(dom: BeautifulSoup) -> BeautifulSoup:
     return dom
 
 
-def render_html(markdown_text: str, template_name: str = "default") -> str:
+def render_html(markdown_text: str, template_name: str = "default", base_path: str = None) -> str:
     markdown_text = _expand_toc(markdown_text)
     html = _get_md().render(markdown_text)
     dom = BeautifulSoup(html, "html.parser")
@@ -243,7 +253,7 @@ def render_html(markdown_text: str, template_name: str = "default") -> str:
         if c.name or (hasattr(c, "strip") and c.strip())
     )
     content = _preserve_spaces(content)
-    content = _fix_local_image_paths(content)
+    content = _fix_local_image_paths(content, base_path)
     return content
 
 
@@ -273,8 +283,8 @@ def _custom_css() -> str:
         return ""
 
 
-def render_full_page(markdown_text: str, template_name: str = "default") -> str:
-    content = render_html(markdown_text, template_name)
+def render_full_page(markdown_text: str, template_name: str = "default", base_path: str = None) -> str:
+    content = render_html(markdown_text, template_name, base_path)
     template = _load_template(template_name)
     base_style = template.get("_page_style", "")
     extra_css = _get_extra_css(template) if template else ""
@@ -299,6 +309,33 @@ def render_full_page(markdown_text: str, template_name: str = "default") -> str:
         f"{'<style>'+custom+'</style>' if custom else ''}"
         f"{extra_head}"
         f"</head><body>{content}</body></html>"
+    )
+
+
+def build_export_html(markdown_text: str, template_name: str = "default",
+                      width: int = 650, base_path: str = None) -> str:
+    """生成供 QTextDocument 导出/截长图使用的完整 HTML（固定宽度、内联样式 CSS）。
+
+    与预览页不同，这里不包含任何 <script>（PDF/图片导出不执行 JS），
+    但会带上模板的页面样式、后代选择器 CSS（如 pre code）以及用户自定义 CSS。
+    """
+    content = render_html(markdown_text, template_name, base_path)
+    template = _load_template(template_name) or {}
+    page_style = strip_max_width(template.get("_page_style", ""))
+    extra_css = _get_extra_css(template) if template else ""
+    custom = _custom_css()
+    styles = (
+        "html,body{margin:0;padding:0;}"
+        f"body{{width:{width}px;{page_style}}}"
+        "img{display:block;margin-left:auto;margin-right:auto;max-width:100%;}"
+    )
+    if extra_css:
+        styles += "\n" + extra_css
+    if custom:
+        styles += "\n" + custom
+    return (
+        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        f"<style>{styles}</style></head><body>{content}</body></html>"
     )
 
 
@@ -535,7 +572,7 @@ def _strip_wechat_attrs(soup: BeautifulSoup) -> None:
 
 
 def build_wechat_html(markdown_text: str, template_name: str = "default",
-                      custom_css: str = None) -> str:
+                      custom_css: str = None, base_path: str = None) -> str:
     """生成可直接粘贴进微信公众号编辑器的 HTML 片段(仅正文)。
 
     与 render_full_page 的差别:预览用完整 CSS 追求美观;这里放弃 <style>/class/伪元素/
@@ -572,5 +609,5 @@ def build_wechat_html(markdown_text: str, template_name: str = "default",
         if c.name or (hasattr(c, "strip") and c.strip())
     )
     fragment = _preserve_spaces(fragment)
-    fragment = _fix_local_image_paths(fragment)
+    fragment = _fix_local_image_paths(fragment, base_path)
     return fragment

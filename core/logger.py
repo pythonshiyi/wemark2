@@ -37,7 +37,10 @@ def setup_logger(name="wemark", level=logging.INFO):
 
 
 def get_logger(name="wemark"):
-    return logging.getLogger(name)
+    """返回挂在 wemark 根 logger 下的子 logger，使所有模块日志都能写入日志文件。"""
+    if name == "wemark" or name.startswith("wemark."):
+        return logging.getLogger(name)
+    return logging.getLogger(f"wemark.{name}")
 
 
 try:

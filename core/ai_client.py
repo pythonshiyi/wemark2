@@ -44,9 +44,9 @@ class AIClient:
         cfg = config_manager.get("ai")
         if cfg is None:
             cfg = {}
-        api_key = cfg.get("api_key", "") or os.environ.get("OPENAI_API_KEY", "")
-        base_url = cfg.get("base_url", "https://api.deepseek.com")
-        self._model = cfg.get("model", "deepseek-v4-flash")
+        api_key = (cfg.get("api_key", "") or os.environ.get("OPENAI_API_KEY", "")).strip()
+        base_url = (cfg.get("base_url", "") or "https://api.deepseek.com").strip()
+        self._model = (cfg.get("model", "") or "deepseek-v4-flash").strip()
         self._temperature = cfg.get("temperature", 1.3)
         self._top_p = cfg.get("top_p", 1.0)
         self._reasoning_effort = cfg.get("reasoning_effort", "high")
@@ -54,7 +54,11 @@ class AIClient:
         self._max_tokens = cfg.get("max_tokens", 4096)
 
         if api_key:
-            self._client = OpenAI(api_key=api_key, base_url=base_url, timeout=60.0)
+            try:
+                self._client = OpenAI(api_key=api_key, base_url=base_url, timeout=60.0)
+            except Exception as e:
+                logger.error(f"Failed to initialize AI client: {e}")
+                self._client = None
         else:
             self._client = None
 

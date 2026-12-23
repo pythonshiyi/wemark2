@@ -70,6 +70,7 @@ class TabManager(QWidget):
         tab = EditorTab()
         if content:
             tab.set_plain_text(content)
+            tab.editor.document().setModified(False)
         self._tabs.append(tab)
 
         idx = self._stack.addWidget(tab)
@@ -81,6 +82,7 @@ class TabManager(QWidget):
         )
 
         self._on_tab_changed(idx)
+        self._update_tab_display(idx)
         return tab.editor
 
     def get_current_editor(self) -> Editor:
@@ -101,16 +103,16 @@ class TabManager(QWidget):
 
     def _on_tab_changed(self, index: int):
         if 0 <= index < self._stack.count():
-            self._stack.setCurrentIndex(index)
+            if self._stack.currentIndex() != index:
+                self._stack.setCurrentIndex(index)
             tab = self._stack.widget(index)
             if tab:
                 self.editor_changed.emit(tab.editor)
-                if tab.file_path:
-                    self.file_changed.emit(tab.file_path)
+                self.file_changed.emit(tab.file_path or "")
 
-    def _close_tab(self, index: int):
-        if self._stack.count() <= 1:
-            return
+    def _close_tab(self, index: int) -> bool:
+        if self._stack.count() <= 1 or index < 0 or index >= self._stack.count():
+            return False
         tab = self._stack.widget(index)
         if tab and tab.is_modified():
             reply = QMessageBox.question(
@@ -119,15 +121,24 @@ class TabManager(QWidget):
                 QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.No,
             )
             if reply != QMessageBox.Yes:
-                return
+                return False
 
+        # 先同步移除 tab 与 stack 页面，再统一发出当前编辑器变化信号，
+        # 避免关闭当前标签时短暂把即将销毁的编辑器当成当前编辑器广播出去。
+        self._tab_bar.blockSignals(True)
         self._tab_bar.removeTab(index)
-        w = self._stack.widget(index)
-        self._stack.removeWidget(w)
-        self._tabs.pop(index)
-        if w:
-            self.tab_closed.emit(w)
-            w.deleteLater()
+        self._stack.removeWidget(tab)
+        if index < len(self._tabs):
+            self._tabs.pop(index)
+        new_index = self._stack.currentIndex()
+        if new_index >= 0:
+            self._tab_bar.setCurrentIndex(new_index)
+        self._tab_bar.blockSignals(False)
+        if tab:
+            self.tab_closed.emit(tab)
+            tab.deleteLater()
+        self._on_tab_changed(new_index)
+        return True
 
     def _update_tab_display(self, index: int):
         if index < 0 or index >= self._tab_bar.count():
@@ -187,8 +198,12 @@ class TabManager(QWidget):
 
     def _close_others(self, keep_idx: int):
         for i in reversed(range(self._stack.count())):
-            if i != keep_idx:
-                self._close_tab(i)
+            if i == keep_idx:
+                continue
+            if not self._close_tab(i):
+                break
+            if i < keep_idx:
+                keep_idx -= 1
 
     def _copy_path(self, path: str):
         QApplication.clipboard().setText(path)

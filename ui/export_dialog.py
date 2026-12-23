@@ -1,15 +1,14 @@
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap, QPainter, QColor, QTextDocument
 from PySide6.QtPrintSupport import QPrinter
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QPushButton,
+    QDialog, QVBoxLayout, QPushButton,
     QLabel, QProgressBar, QFileDialog, QMessageBox, QApplication,
     QCheckBox,
 )
 
 from core.config import config_manager
 from core.i18n import tr
-from core.renderer import build_wechat_html, render_html, _load_template, strip_max_width, _fix_local_image_paths
+from core.renderer import build_wechat_html, render_html, build_export_html
 from ui.upload_worker import ImageUploadWorker
 
 
@@ -27,7 +26,7 @@ class ExportDialog(QDialog):
         self._markdown = markdown
         self._template = template
         self._base_path = base_path
-        self._html = render_html(markdown, template)
+        self._html = render_html(markdown, template, base_path)
         self._exporting = False
         self._upload_workers = []
 
@@ -111,16 +110,7 @@ class ExportDialog(QDialog):
             self._on_export_error(str(e))
 
     def _export_pdf(self, path: str):
-        template = _load_template(self._template)
-        page_style = template.get("_page_style", "")
-        page_style = strip_max_width(page_style)
-
-        full_html = (
-            f"<html><head><meta charset='utf-8'><style>"
-            f"body {{ width:650px; {page_style} }}"
-            f"</style></head><body>{self._html}</body></html>"
-        )
-
+        full_html = build_export_html(self._markdown, self._template, 650, self._base_path)
         doc = QTextDocument()
         doc.setHtml(full_html)
         doc.setTextWidth(650)
@@ -133,19 +123,11 @@ class ExportDialog(QDialog):
         doc.print(printer)
 
     def _export_image(self, path: str):
-        template = _load_template(self._template)
-        page_style = template.get("_page_style", "")
-        page_style = strip_max_width(page_style)
-
-        full_html = (
-            f"<html><head><meta charset='utf-8'><style>"
-            f"body {{ width:540px; {page_style} }}"
-            f"</style></head><body>{self._html}</body></html>"
-        )
-
+        width = 540
+        full_html = build_export_html(self._markdown, self._template, width, self._base_path)
         doc = QTextDocument()
         doc.setHtml(full_html)
-        doc.setTextWidth(540)
+        doc.setTextWidth(width)
 
         dpi = 2
         doc_w = int(doc.size().width())
@@ -168,7 +150,8 @@ class ExportDialog(QDialog):
             if painter:
                 painter.end()
 
-        pixmap.save(path, "PNG")
+        if not pixmap.save(path, "PNG"):
+            raise RuntimeError(f"Failed to save image: {path}")
 
     def _on_export_done(self, path: str):
         self._progress.setVisible(False)
@@ -184,8 +167,7 @@ class ExportDialog(QDialog):
         QMessageBox.warning(self, tr("export_failed"), tr("export_failed_msg").format(err))
 
     def _copy_wechat(self):
-        from core.clipboard import copy_rich_text
-        html = build_wechat_html(self._markdown, self._template)
+        html = build_wechat_html(self._markdown, self._template, base_path=self._base_path)
         if self._upload_cb.isChecked():
             self._start_upload(html, self._finish_copy_wechat)
         else:
@@ -197,15 +179,13 @@ class ExportDialog(QDialog):
         QMessageBox.information(self, tr("copy_done"), tr("copy_wechat_done"))
 
     def _copy_html(self):
-        import pyperclip
         if self._upload_cb.isChecked():
             self._start_upload(self._html, self._finish_copy_html)
         else:
             self._finish_copy_html(self._html)
 
     def _finish_copy_html(self, html: str):
-        import pyperclip
-        pyperclip.copy(html)
+        QApplication.clipboard().setText(html)
         QMessageBox.information(self, tr("copy_done"), tr("copy_html_done"))
 
     def _start_upload(self, html: str, on_done):
@@ -217,18 +197,22 @@ class ExportDialog(QDialog):
         worker = ImageUploadWorker(html, self._base_path)
         worker.done.connect(lambda new_html, count: self._on_upload_done(new_html, on_done))
         worker.error.connect(lambda err: self._on_upload_error(err))
+        worker.finished.connect(lambda w=worker: self._release_worker(w))
         self._upload_workers.append(worker)
         worker.start()
 
+    def _release_worker(self, worker):
+        if worker in self._upload_workers:
+            self._upload_workers.remove(worker)
+        worker.deleteLater()
+
     def _on_upload_done(self, html: str, on_done):
-        self._upload_workers.clear()
         self._progress.setVisible(False)
         self.setEnabled(True)
         self._exporting = False
         on_done(html)
 
     def _on_upload_error(self, err: str):
-        self._upload_workers.clear()
         self._progress.setVisible(False)
         self.setEnabled(True)
         self._exporting = False

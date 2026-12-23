@@ -1,0 +1,532 @@
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QTextCursor
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QWidget
+
+from core.config import config_manager
+from core.renderer import (
+    render_html, build_wechat_html, build_export_html,
+    _expand_toc, _fix_local_image_paths,
+)
+from core import image_hosting
+
+
+# ───────────────────────── renderer ─────────────────────────
+
+class TestRendererBasePath:
+    def test_relative_image_resolved_with_base_path(self, tmp_path):
+        img = tmp_path / "pic.png"
+        img.write_bytes(b"x")
+        html = render_html("![x](pic.png)", "default", str(tmp_path))
+        assert img.as_uri() in html
+
+    def test_relative_image_unchanged_without_base_path(self):
+        html = render_html("![x](missing.png)", "default")
+        assert 'src="missing.png"' in html
+
+    def test_fix_local_image_paths_file_uri_unchanged(self, tmp_path):
+        img = tmp_path / "a.png"
+        img.write_bytes(b"x")
+        src = f'<img src="{img.as_uri()}">'
+        assert _fix_local_image_paths(src) == src
+
+    def test_wechat_html_resolves_relative_image(self, tmp_path):
+        img = tmp_path / "pic.png"
+        img.write_bytes(b"x")
+        html = build_wechat_html("![x](pic.png)", "default", base_path=str(tmp_path))
+        assert "file://" in html and "pic.png" in html
+
+    def test_export_html_contains_template_and_custom_css(self, tmp_path):
+        config_manager.set("template.custom_css", "p { color: red; }")
+        html = build_export_html("# T\n\nhello", "default", 540, str(tmp_path))
+        assert html.startswith("<!DOCTYPE html>")
+        assert "width:540px" in html
+        assert "p { color: red; }" in html
+
+    def test_toc_ignores_fenced_headings(self):
+        md = "[TOC]\n\n# Real\n\n```\n# Fake\n```\n"
+        out = _expand_toc(md)
+        assert 'href="#real"' in out
+        assert 'href="#fake"' not in out
+
+
+# ───────────────────────── image hosting ─────────────────────────
+
+class TestFileUriImageUpload:
+    def test_file_uri_local_image_uploaded(self, monkeypatch, tmp_path):
+        img = tmp_path / "图 片.png"
+        img.write_bytes(b"x")
+        config_manager.set("image_host.uploader", "catbox")
+        called = []
+
+        def fake_upload(path, timeout=30.0):
+            called.append(path)
+            return "https://files.catbox.moe/ok.png"
+
+        monkeypatch.setattr(image_hosting, "upload_with_cache", fake_upload)
+        html = f'<p><img src="{img.as_uri()}"></p>'
+        new_html, uploaded, failed = image_hosting.replace_local_images(html)
+        assert uploaded == 1 and failed == 0
+        assert 'src="https://files.catbox.moe/ok.png"' in new_html
+        assert called and Path(called[0]) == img
+
+    def test_single_quoted_src_replaced(self, monkeypatch, tmp_path):
+        img = tmp_path / "a.png"
+        img.write_bytes(b"x")
+        monkeypatch.setattr(image_hosting, "upload_with_cache",
+                            lambda path, timeout=30.0: "https://h/a.png")
+        html = f"<p><img src='{img}'></p>"
+        new_html, uploaded, failed = image_hosting.replace_local_images(html)
+        assert uploaded == 1 and failed == 0
+        assert "src='https://h/a.png'" in new_html
+
+    def test_file_uri_missing_file_is_skipped(self):
+        html = '<img src="file:///no/such/file.png">'
+        new_html, uploaded, failed = image_hosting.replace_local_images(html)
+        assert uploaded == 0 and failed == 0
+        assert new_html == html
+
+
+# ───────────────────────── editor ─────────────────────────
+
+def _editor_with(text=""):
+    from ui.editor import Editor
+    ed = Editor()
+    if text:
+        ed.setPlainText(text)
+        c = ed.textCursor()
+        c.movePosition(QTextCursor.End)
+        ed.setTextCursor(c)
+    return ed
+
+
+class TestEditorConfigHonored:
+    def test_auto_pair_can_be_disabled(self, qapp):
+        config_manager.set("editor.auto_pair", False)
+        ed = _editor_with()
+        QTest.keyClick(ed, Qt.Key_ParenLeft)
+        assert ed.toPlainText() == "("
+
+    def test_typing_closing_bracket_skips_over_existing(self, qapp):
+        ed = _editor_with()
+        QTest.keyClick(ed, Qt.Key_ParenLeft)
+        QTest.keyClick(ed, Qt.Key_ParenRight)
+        assert ed.toPlainText() == "()"
+
+    def test_apostrophe_inside_word_not_paired(self, qapp):
+        ed = _editor_with("don")
+        QTest.keyClick(ed, Qt.Key_Apostrophe)
+        assert ed.toPlainText() == "don'"
+
+    def test_quote_pairs_at_end_of_text(self, qapp):
+        ed = _editor_with()
+        QTest.keyClick(ed, Qt.Key_QuoteDbl)
+        assert ed.toPlainText() == '""'
+        assert ed.textCursor().position() == 1
+
+    def test_snippet_expansion_can_be_disabled(self, qapp):
+        config_manager.set("editor.snippet_expand", False)
+        ed = _editor_with()
+        for ch in "-->":
+            QTest.keyClick(ed, ch)
+        assert ed.toPlainText() == "-->"
+
+    def test_indent_uses_configured_tab_width(self, qapp):
+        config_manager.set("editor.tab_width", 2)
+        ed = _editor_with("hello")
+        c = ed.textCursor()
+        c.setPosition(0)
+        ed.setTextCursor(c)
+        QTest.keyClick(ed, Qt.Key_Tab)
+        assert ed.toPlainText() == "  hello"
+
+    def test_reset_zoom_uses_configured_font_size(self, qapp):
+        config_manager.set("editor.font_size", 12)
+        ed = _editor_with("hello")
+        ed.zoom_in()
+        ed.reset_zoom()
+        assert ed.font().pointSize() == 12
+
+    def test_line_spacing_is_really_applied(self, qapp):
+        ed = _editor_with("line 1\nline 2")
+        ed.update_settings({"line_spacing": 2.0, "paragraph_spacing": "loose"})
+        fmt = ed.document().firstBlock().blockFormat()
+        assert abs(fmt.lineHeight() - 200.0) < 0.01
+        assert abs(fmt.bottomMargin() - 10.0) < 0.01
+        assert ed.document().isModified() is False
+
+
+class TestEditorSearchAndFormat:
+    def test_backward_search_wraps_around(self, qapp):
+        ed = _editor_with("alpha beta alpha gamma alpha")
+        assert ed.find_text_ext("alpha", backward=True) is True
+        assert ed.textCursor().selectionStart() == 23
+        assert ed.find_text_ext("alpha", backward=True) is True
+        assert ed.textCursor().selectionStart() == 11
+        assert ed.find_text_ext("alpha", backward=True) is True
+        assert ed.textCursor().selectionStart() == 0
+        # wrap to last occurrence
+        assert ed.find_text_ext("alpha", backward=True) is True
+        assert ed.textCursor().selectionStart() == 23
+
+    def test_regex_whole_word_option(self, qapp):
+        ed = _editor_with("foo foobar foo")
+        assert ed.find_text_ext("foo", regex=True, whole_word=True) is True
+        assert ed.textCursor().selectionStart() == 0
+        assert ed.find_text_ext("foo", regex=True, whole_word=True) is True
+        assert ed.textCursor().selectionStart() == 11
+
+    def test_replace_all_case_insensitive_keeps_backslashes(self, qapp):
+        ed = _editor_with("a A a")
+        assert ed.find_replace_all("a", r"\1", case_sensitive=False) == 3
+        assert ed.toPlainText() == r"\1 \1 \1"
+
+    def test_replace_all_whole_word(self, qapp):
+        ed = _editor_with("cat scatter cat")
+        assert ed.find_replace_all("cat", "dog", whole_word=True) == 2
+        assert ed.toPlainText() == "dog scatter dog"
+
+    def test_regex_replace_one_supports_group_reference(self, qapp):
+        ed = _editor_with("hello world")
+        assert ed.find_replace_one(r"(\w+) (\w+)", r"\2 \1", regex=True) is True
+        assert ed.toPlainText() == "world hello"
+
+    def test_apply_heading_toggles_off(self, qapp):
+        ed = _editor_with("# Title")
+        c = ed.textCursor()
+        c.setPosition(0)
+        ed.setTextCursor(c)
+        ed.apply_heading(1)
+        assert ed.toPlainText() == "Title"
+
+    def test_apply_heading_switches_level(self, qapp):
+        ed = _editor_with("## Title")
+        c = ed.textCursor()
+        c.setPosition(0)
+        ed.setTextCursor(c)
+        ed.apply_heading(3)
+        assert ed.toPlainText() == "### Title"
+
+    def test_apply_list_on_empty_line_has_no_leading_newline(self, qapp):
+        ed = _editor_with()
+        ed.apply_list(False)
+        assert ed.toPlainText() == "- "
+
+
+# ───────────────────────── outline & highlighter ─────────────────────────
+
+class TestOutlineAndHighlighter:
+    def test_outline_ignores_headings_in_code_fence(self, qapp):
+        from ui.outline_panel import OutlinePanel
+        panel = OutlinePanel()
+        panel.update_outline("# Real\n\n```\n# Fake\n```\n\n## Real 2")
+        assert panel._tree.topLevelItemCount() == 1
+        root = panel._tree.topLevelItem(0)
+        assert root.text(0) == "Real"
+        assert root.childCount() == 1
+        assert root.child(0).text(0) == "Real 2"
+
+    def test_highlighter_dark_palette_differs_from_light(self, qapp):
+        from PySide6.QtGui import QTextDocument
+        from ui.markdown_highlighter import MarkdownHighlighter, _LIGHT_COLORS, _DARK_COLORS
+        doc = QTextDocument()
+        doc.setPlainText("# Heading\n**bold**\n`code`")
+        hl = MarkdownHighlighter(doc)
+        assert hl._hdr_fmts[0].foreground().color().name() == _LIGHT_COLORS["heading"]
+        hl.set_theme(True)
+        assert hl._hdr_fmts[0].foreground().color().name() == _DARK_COLORS["heading"]
+        assert hl._bold_fmt.foreground().color().name() == _DARK_COLORS["bold"]
+        hl.set_theme(False)
+        assert hl._hdr_fmts[0].foreground().color().name() == _LIGHT_COLORS["heading"]
+
+
+# ───────────────────────── AI panel ─────────────────────────
+
+class _Sig:
+    def __init__(self):
+        self.cbs = []
+
+    def connect(self, cb):
+        self.cbs.append(cb)
+
+    def emit(self, *args):
+        for cb in list(self.cbs):
+            cb(*args)
+
+    def disconnect(self):
+        self.cbs.clear()
+
+
+class _FakeWorker:
+    def __init__(self, messages, parent=None):
+        self.messages = messages
+        self.chunk_received = _Sig()
+        self.reasoning_chunk = _Sig()
+        self.usage_received = _Sig()
+        self.finished = _Sig()
+        self.error_occurred = _Sig()
+
+    def start(self):
+        pass
+
+    def isRunning(self):
+        return False
+
+    def stop(self):
+        pass
+
+
+def _bubbles(panel):
+    from ui.ai_panel import ChatBubble
+    out = []
+    for i in range(panel._msg_layout.count()):
+        item = panel._msg_layout.itemAt(i)
+        if item and item.widget() and isinstance(item.widget(), ChatBubble):
+            out.append(item.widget())
+    return out
+
+
+class TestAIPanelFixes:
+    def test_delete_message_removes_paired_bubbles(self, qapp):
+        from ui.ai_panel import AIPanel
+        panel = AIPanel()
+        panel._conversation_messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "q2"},
+            {"role": "assistant", "content": "a2"},
+        ]
+        panel._load_messages(panel._conversation_messages)
+        assert len(_bubbles(panel)) == 4
+        panel._delete_message(_bubbles(panel)[1])
+        assert [m["content"] for m in panel._conversation_messages] == ["sys", "q2", "a2"]
+        assert len(_bubbles(panel)) == 2
+        assert [b._conversation_index for b in _bubbles(panel)] == [1, 2]
+
+    def test_regenerate_error_keeps_conversation(self, qapp, monkeypatch):
+        import ui.ai_panel as ap_mod
+        from ui.ai_panel import AIPanel
+        monkeypatch.setattr(ap_mod, "AIStreamWorker", _FakeWorker)
+        panel = AIPanel()
+        panel._conversation_messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "old"},
+        ]
+        panel._load_messages(panel._conversation_messages)
+        panel._regenerate(_bubbles(panel)[1])
+        assert [m["content"] for m in panel._conversation_messages] == ["sys", "q", "old"]
+        assert panel._pending_is_regenerate is True
+        panel._on_error("boom")
+        assert [m["content"] for m in panel._conversation_messages] == ["sys", "q", "old"]
+
+    def test_regenerate_success_replaces_assistant(self, qapp, monkeypatch):
+        import ui.ai_panel as ap_mod
+        from ui.ai_panel import AIPanel
+        monkeypatch.setattr(ap_mod, "AIStreamWorker", _FakeWorker)
+        panel = AIPanel()
+        panel._conversation_messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "old"},
+        ]
+        panel._load_messages(panel._conversation_messages)
+        panel._regenerate(_bubbles(panel)[1])
+        panel._on_chunk("new reply")
+        panel._on_finished("new reply")
+        assert [m["content"] for m in panel._conversation_messages] == ["sys", "q", "new reply"]
+
+    def test_truncate_history_uses_config_turns(self, qapp):
+        from ui.ai_panel import AIPanel
+        config_manager.set("ai.max_conversation_turns", 2)
+        panel = AIPanel()
+        panel._conversation_messages = [{"role": "system", "content": "sys"}]
+        for i in range(6):
+            panel._conversation_messages.append({"role": "user", "content": f"u{i}"})
+            panel._conversation_messages.append({"role": "assistant", "content": f"a{i}"})
+        panel._truncate_history()
+        # system + last 2 turns (4 messages)
+        assert len(panel._conversation_messages) == 5
+        assert panel._conversation_messages[0]["role"] == "system"
+        assert panel._conversation_messages[-1]["content"] == "a5"
+
+    def test_chat_bubble_markdown_shields_code_and_html(self):
+        from ui.ai_panel import ChatBubble
+        html = ChatBubble._render_markdown(
+            "**bold** `<b>x</b>`\n\n```python\nprint('**x**')\n```\n- item\n[x](https://e.com)")
+        assert "<b>bold</b>" in html
+        assert "&lt;b&gt;x&lt;/b&gt;" in html.replace("<code", "").replace("</code>", "") or "&lt;b&gt;x&lt;/b&gt;" in html
+        assert "<b>x</b>" not in html
+        assert "print('**x**')" in html
+        assert "• item" in html
+        assert 'href="https://e.com"' in html
+
+    def test_chat_bubble_blocks_unsafe_links(self):
+        from ui.ai_panel import ChatBubble
+        html = ChatBubble._render_markdown("[x](javascript:alert(1))")
+        assert "<a " not in html
+
+    def test_prompt_change_starts_new_conversation_id(self, qapp):
+        from ui.ai_panel import AIPanel
+        panel = AIPanel()
+        old_id = panel._current_conv_id
+        panel._conversation_messages = [
+            {"role": "system", "content": "s"},
+            {"role": "user", "content": "u"},
+            {"role": "assistant", "content": "a"},
+        ]
+        panel._on_prompt_changed()
+        assert panel._conversation_messages == []
+        assert panel._current_conv_id and panel._current_conv_id != old_id
+
+    def test_ensure_system_message_inserts_and_reindexes(self, qapp):
+        from ui.ai_panel import AIPanel
+        panel = AIPanel()
+        panel._conversation_messages = [
+            {"role": "user", "content": "u"},
+            {"role": "assistant", "content": "a"},
+        ]
+        panel._load_messages(panel._conversation_messages)
+        assert [b._conversation_index for b in _bubbles(panel)] == [0, 1]
+        panel._ensure_system_message()
+        assert panel._conversation_messages[0]["role"] == "system"
+        assert [b._conversation_index for b in _bubbles(panel)] == [1, 2]
+
+    def test_on_copy_fallback_uses_qt_clipboard(self, qapp):
+        from ui.ai_panel import AIPanel
+        from PySide6.QtWidgets import QApplication
+        panel = AIPanel()
+        panel._on_copy("clip-text")
+        assert QApplication.clipboard().text() == "clip-text"
+
+
+# ───────────────────────── tabs & settings ─────────────────────────
+
+class TestTabAndSettingsFixes:
+    def test_add_tab_with_content_is_not_modified(self, qapp):
+        from ui.tab_manager import TabManager
+        tm = TabManager()
+        ed = tm.add_tab("file.md", "# Hello\nWorld")
+        assert ed.get_markdown() == "# Hello\nWorld"
+        assert tm.get_current_tab().is_modified() is False
+
+    def test_switching_to_untitled_emits_empty_file_path(self, qapp):
+        from ui.tab_manager import TabManager
+        tm = TabManager()
+        tm.add_tab("a.md", "a")
+        tm.set_tab_file_path("/tmp/a.md")
+        tm.add_tab("b.md", "b")
+        paths = []
+        tm.file_changed.connect(paths.append)
+        tm._tab_bar.setCurrentIndex(0)
+        assert paths and paths[-1] == "/tmp/a.md"
+        tm.add_tab("untitled", "c")
+        assert paths[-1] == ""
+        tm._tab_bar.setCurrentIndex(0)
+        tm._tab_bar.setCurrentIndex(2)
+        assert paths[-1] == ""
+
+    def test_closing_current_tab_emits_new_editor(self, qapp):
+        from ui.tab_manager import TabManager
+        tm = TabManager()
+        e1 = tm.add_tab("one", "1")
+        tm.add_tab("two", "2")
+        editors = []
+        tm.editor_changed.connect(editors.append)
+        assert tm._close_tab(1) is True
+        assert editors and editors[-1] is e1
+        assert tm.count() == 1
+
+    def test_settings_dialog_saves_all_sections(self, qapp):
+        from ui.settings_dialog import SettingsDialog
+        dlg = SettingsDialog()
+        dlg._font_size.setValue(18)
+        dlg._theme.setCurrentIndex(dlg._theme.findData("dark"))
+        dlg._outline_default.setChecked(True)
+        dlg._custom_css.setPlainText("p{color:red}")
+        dlg._save()
+        assert config_manager.get("editor.font_size") == 18
+        assert config_manager.get("theme") == "dark"
+        assert config_manager.get("outline_visible") is True
+        assert config_manager.get("template.custom_css") == "p{color:red}"
+
+
+class TestMainWindowSettingsApply:
+    @pytest.fixture
+    def window(self, qapp, monkeypatch):
+        import ui.main_window as mw
+
+        class DummyPreview(QWidget):
+            scroll_percent_changed = Signal(float)
+
+            def display_html(self, html, base_path=None):
+                pass
+
+            def set_scroll_percent(self, pct):
+                pass
+
+            def capture_to_clipboard(self, *a, **k):
+                pass
+
+        monkeypatch.setattr(mw, "Preview", DummyPreview)
+        w = mw.MainWindow()
+        w._preview_timer.stop()
+        yield w
+        w._preview_timer.stop()
+        if w._preview_worker is not None and w._preview_worker.isRunning():
+            w._preview_worker.wait(2000)
+        w._tab_manager.has_unsaved_changes = lambda: False
+        w.close()
+
+    def test_apply_settings_changes_updates_ui(self, window):
+        config_manager.update({
+            "editor": {"font_size": 18, "auto_save_interval": 30, "auto_save": True},
+            "theme": "dark",
+            "outline_visible": True,
+        })
+        window._apply_settings_changes()
+        assert window._editor.font().pointSize() == 18
+        assert not window._outline_dock.isHidden()
+        assert window._auto_save_timer.interval() == 30000
+        assert window._editor.highlighter._dark is True
+        assert window._menu_show_line_nums.isChecked() is True
+
+    def test_show_settings_applies_without_attribute_error(self, window, monkeypatch):
+        import ui.main_window as mw
+
+        class FakeDialog:
+            def __init__(self, parent=None):
+                pass
+
+            def setWindowModality(self, mode):
+                pass
+
+            def exec(self):
+                config_manager.set("editor.font_size", 20)
+                return 1
+
+            def deleteLater(self):
+                pass
+
+        monkeypatch.setattr(mw, "SettingsDialog", FakeDialog)
+        window._show_settings()
+        assert window._editor.font().pointSize() == 20
+
+    def test_title_resets_when_switching_to_untitled(self, window, tmp_path):
+        p = tmp_path / "a.md"
+        p.write_text("# A\n", encoding="utf-8")
+        window._open_path(str(p))
+        assert window.windowTitle().startswith("a.md")
+        window._tab_manager.add_tab("untitled")
+        assert window.windowTitle() == "微墨 WeMark"
+
+    def test_opening_gbk_file(self, window, tmp_path):
+        p = tmp_path / "gbk.md"
+        p.write_bytes("# 标题\n\n中文内容".encode("gb18030"))
+        window._open_path(str(p))
+        assert "中文内容" in window._editor.get_markdown()
+        assert window._tab_manager.get_current_tab().is_modified() is False
