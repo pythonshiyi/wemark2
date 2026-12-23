@@ -36,8 +36,13 @@
 
 #### 📤 公众号发布
 
-- **一键复制公众号富文本**（Ctrl+Shift+C）：样式全量内联、无样式表依赖，粘贴即用，另附 4 套公众号专属推荐模板
-- **27 套精选主题模板**：公众号推荐（wechat_clean·极简绿、wechat_card·暖卡风、wechat_news·报刊风、wechat_tech·代码风）+ default、academic、business、cloud、coral、cozy、elegant_dark、forest、fresh、impact、lavender、literary、magazine、minimal、news、nord、ocean、paper、retro、sunset、tech、typewriter、warm 等，支持自定义 CSS
+- **一键复制公众号富文本**（Ctrl+Shift+C）：样式全量内联、无样式表依赖，粘贴即用
+- **15 套全新精选主题模板**（按文章场景设计，均通过公众号粘贴兼容性校验）：
+  - 通用/公众号：清简 default（默认百搭）、青玉 jade（经典微信绿·观点/职场）、暖卡 card（奶油圆角·种草/清单）
+  - 人文/阅读：素笺 paper（暖米衬线·随笔/读书）、墨韵 ink（墨黑朱红·历史/国学）、时报 news（黑白红·新闻/时事）、杂志 magazine（红黑撞色·深度长文/品牌故事）
+  - 知识/专业：极客 tech（靛蓝紫·技术博客/教程）、学术 academic（藏青衬线·论文/研究报告）、商务 business（藏蓝金·商业分析/职场）、课堂 course（明快蓝橙·课程/知识分享）
+  - 生活/视觉：留白 minimal（黑白灰·设计/语录）、日落 sunset（珊瑚橙渐变·情感/旅行/摄影）、海风 ocean（清爽海蓝·科普/自然/健康）、紫雾 lavender（柔和紫调·心理/成长/美学）
+  - 全部支持自定义 CSS
 - **导出中心**（Ctrl+Shift+E）：📄 导出 PDF / 🖼 导出 PNG 长图 / 📋 复制长图到剪贴板 / 📝 复制 HTML 源码；公众号富文本由工具栏主按钮或 Ctrl+Shift+C 一键复制
 - **数学公式**：支持 `$...$` LaTeX 行内与块级公式渲染
 
@@ -91,7 +96,7 @@ pip install -r tests/requirements-test.txt
 pytest
 ```
 
-15 个测试模块覆盖：AI 客户端、渲染器、剪贴板、配置、会话管理、编辑器、大纲、模板选择、i18n、Markdown 高亮、主窗口设置联动与回归测试等（452 个用例）。
+15 个测试模块覆盖：AI 客户端、渲染器、剪贴板、配置、会话管理、编辑器、大纲、模板选择、i18n、Markdown 高亮、主窗口设置联动与回归测试等（469 个用例）。
 
 ---
 
@@ -119,7 +124,7 @@ pytest
 
 **WeChat Publishing**
 - One-click copy of WeChat rich text (Ctrl+Shift+C) — inline styles, paste-ready
-- 27 curated themes (WeChat-pick: wechat_clean, wechat_card, wechat_news, wechat_tech; plus default, academic, business, cloud, coral, cozy, elegant_dark, forest, fresh, impact, lavender, literary, magazine, minimal, news, nord, ocean, paper, retro, sunset, tech, typewriter, warm…) plus custom CSS
+- 15 newly designed scene-based themes (all validated for WeChat paste compatibility): **default** (clean all-rounder), **jade** (WeChat green · opinion/career), **card** (warm cream cards · lifestyle/lists), **paper** (warm serif · essays/reading notes), **ink** (ink & vermilion · history/humanities), **news** (black-white-red · news/current affairs), **magazine** (editorial red/black · long-form/brand stories), **tech** (indigo · tech blogs/tutorials), **academic** (navy serif · papers/reports), **business** (navy & gold · business/career), **course** (bright blue/orange · courses/knowledge sharing), **minimal** (monochrome · design/quotes), **sunset** (coral gradient · emotion/travel/photography), **ocean** (fresh blue · science/nature/health), **lavender** (soft purple · psychology/growth/aesthetics) — plus custom CSS
 - Export Center (Ctrl+Shift+E): export PDF / PNG long image / copy long image to clipboard / copy HTML source; one-click WeChat rich text stays on the main toolbar (Ctrl+Shift+C)
 - LaTeX math rendering (`$...$` via markdown-it dollarmath)
 
@@ -147,7 +152,7 @@ pip install -r tests/requirements-test.txt
 pytest
 ```
 
-15 test modules cover the AI client, renderer, clipboard, config, conversation manager, editor, outline, template selector, i18n, Markdown highlighting, main-window settings wiring, and regression cases (452 test cases).
+15 test modules cover the AI client, renderer, clipboard, config, conversation manager, editor, outline, template selector, i18n, Markdown highlighting, main-window settings wiring, and regression cases (469 test cases).
 
 ---
 

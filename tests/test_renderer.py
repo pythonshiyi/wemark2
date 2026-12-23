@@ -176,8 +176,8 @@ class TestWechatCompat:
         assert "2." in html
 
     def test_pseudo_element_bullet_kept(self):
-        # cloud 用 ul li::before 画破折号符号,公众号不执行伪元素,须转为文本
-        html = build_wechat_html("- 甲", "cloud")
+        # paper 用 ul li::before 画破折号符号,公众号不执行伪元素,须转为文本
+        html = build_wechat_html("- 甲", "paper")
         assert "—" in html
 
     def test_block_code_keeps_background_and_linebreaks(self):
@@ -329,7 +329,7 @@ class TestHelpers:
     def test_get_template_names(self):
         names = get_template_names()
         assert isinstance(names, list)
-        assert len(names) > 0
+        assert len(names) == 15
         assert "default" in names
         assert "paper" in names
 
@@ -526,10 +526,10 @@ class TestTemplateFileIntegrity:
                 assert "background-color" in val, f"{name} {key} 渐变缺 background-color 兜底"
 
     def test_gradient_text_demoted_by_pipeline(self):
-        html = build_wechat_html("# 渐变大标题", "impact")
+        html = build_wechat_html("# 渐变大标题", "sunset")
         assert "-webkit-text-fill-color" not in html
         assert "-webkit-background-clip" not in html
         assert "background-clip" not in html
         assert "linear-gradient" not in html
-        # 取渐变末尾色 #7b2ff7 作为纯色文字
-        assert "#7b2ff7" in html
+        # 取渐变末尾色 #e8543f 作为纯色文字
+        assert "#e8543f" in html

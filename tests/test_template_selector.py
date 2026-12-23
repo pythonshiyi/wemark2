@@ -56,6 +56,6 @@ class TestTemplateSelector:
 
     def test_refresh_keeps_selection(self, qapp):
         sel = TemplateSelector()
-        sel.set_current_template("forest")
+        sel.set_current_template("ocean")
         sel.refresh()
-        assert sel.current_template() == "forest"
+        assert sel.current_template() == "ocean"

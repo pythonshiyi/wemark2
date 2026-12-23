@@ -455,6 +455,31 @@ class TestTabAndSettingsFixes:
         assert config_manager.get("template.custom_css") == "p{color:red}"
 
 
+class TestNewTemplateSet:
+    EXPECTED = {
+        "default", "jade", "paper", "magazine", "news", "tech", "academic",
+        "minimal", "card", "sunset", "ocean", "lavender", "ink", "business", "course",
+    }
+
+    def test_exactly_fifteen_new_templates(self):
+        from core.renderer import get_template_names
+        assert set(get_template_names()) == self.EXPECTED
+
+    def test_template_selector_matches_files(self):
+        from ui.template_selector import TEMPLATE_ORDER, TEMPLATE_LABELS, TEMPLATE_DESCRIPTIONS
+        assert set(TEMPLATE_ORDER) == self.EXPECTED
+        assert set(TEMPLATE_LABELS) == self.EXPECTED
+        assert set(TEMPLATE_DESCRIPTIONS) == self.EXPECTED
+
+    @pytest.mark.parametrize("name", sorted(EXPECTED))
+    def test_each_template_styles_core_elements(self, name):
+        from core.renderer import _load_template
+        t = _load_template(name)
+        assert t.get("h1") and "font-size" in t["h1"]
+        assert "_page_style" in t and "body{" in t["_page_style"]
+        assert t.get("blockquote") and t.get("table") and t.get("pre")
+
+
 class TestUIDesignSystem:
     def test_stylesheets_define_design_roles(self):
         from core.theme import get_stylesheet

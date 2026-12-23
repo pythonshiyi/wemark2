@@ -12,7 +12,7 @@ from core.config import config_manager as _cfg
 from core.logger import get_logger
 from core.renderer import (
     render_full_page, strip_max_width, _fix_local_image_paths,
-    build_export_html, _get_extra_css, _load_template,
+    build_export_html, _get_extra_css, _load_template, get_template_names,
 )
 
 
@@ -70,7 +70,8 @@ class Preview(QWidget):
         settings.setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, True)
         settings.setAttribute(QWebEngineSettings.ErrorPageEnabled, False)
 
-        self._current_template = _cfg.get("template.last_used", "default")
+        saved_tpl = _cfg.get("template.last_used", "default")
+        self._current_template = saved_tpl if saved_tpl in get_template_names() else "default"
         self._scroll_pct = 0.0
         self._restore_scroll = False
         self._last_html = None
