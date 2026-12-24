@@ -54,10 +54,13 @@ class Preview(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("PreviewContainer")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(0)
 
         self._webview = QWebEngineView()
+        self._webview.setObjectName("PreviewWebView")
         layout.addWidget(self._webview)
 
         self._scroll_bridge = _ScrollBridge()

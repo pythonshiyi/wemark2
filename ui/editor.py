@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QTextEdit, QMenu, QFileDialog, QWidget, QApplicati
 
 from core.config import config_manager as _cfg
 from core.i18n import tr
+from core.theme import colors as _theme_colors
 
 
 _IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp'}
@@ -84,7 +85,8 @@ class Editor(QTextEdit):
             "「": "」", "《": "》", "'": "'", "『": "』", "【": "】",
         }
         self._dark = _cfg.get("theme", "light") == "dark"
-        self._current_line_bg = QColor("#2a2a3c" if self._dark else "#e8f4fd")
+        _c = _theme_colors("dark" if self._dark else "light")
+        self._current_line_bg = QColor(_c["accent_soft"] if not self._dark else _c["surface_hover"])
         self._focus_mode = False
         self._typewriter_scroll = False
         self._last_typed = ""
@@ -147,7 +149,8 @@ class Editor(QTextEdit):
     def apply_theme(self):
         """主题切换后刷新编辑器配色（高亮器、当前行背景）。"""
         self._dark = _cfg.get("theme", "light") == "dark"
-        self._current_line_bg = QColor("#2a2a3c" if self._dark else "#e8f4fd")
+        _c = _theme_colors("dark" if self._dark else "light")
+        self._current_line_bg = QColor(_c["accent_soft"] if not self._dark else _c["surface_hover"])
         if hasattr(self, "highlighter") and self.highlighter:
             self.highlighter.set_theme(self._dark)
         self._highlight_current_line()
@@ -173,8 +176,8 @@ class Editor(QTextEdit):
         line_font = QFont(self.font())
         line_font.setPointSize(max(8, self.font().pointSize() - 1))
         fm = QFontMetrics(line_font)
-        digits = max(3, len(str(max(1, self.document().blockCount()))))
-        return fm.horizontalAdvance("0" * digits) + 24
+        digits = max(2, len(str(max(1, self.document().blockCount()))))
+        return fm.horizontalAdvance("0" * digits) + 20
 
     def _update_line_number_area(self):
         width = self._line_number_width()
@@ -267,16 +270,11 @@ class Editor(QTextEdit):
         viewport_height = self.viewport().height()
         doc_layout = self.document().documentLayout()
 
-        if is_dark:
-            line_bg = QColor("#2a2a3c")
-            line_bg_current = QColor("#3a3a5c")
-            num_color_current = QColor("#89b4fa")
-            num_color = QColor("#a6adc8")
-        else:
-            line_bg = QColor("#f5f6f8")
-            line_bg_current = QColor("#e8f0fe")
-            num_color_current = QColor("#1565c0")
-            num_color = QColor("#555555")
+        _c = _theme_colors("dark" if is_dark else "light")
+        line_bg = QColor("#12161f" if is_dark else _c["surface_alt"])
+        line_bg_current = QColor(_c["accent_soft"])
+        num_color_current = QColor(_c["accent_text"])
+        num_color = QColor(_c["text_faint"])
 
         p = QPainter(self._line_number_area)
         try:
@@ -476,7 +474,7 @@ class Editor(QTextEdit):
         if self.toPlainText() == "":
             p = QPainter(self.viewport())
             try:
-                p.setPen(QColor(180, 180, 190, 80))
+                p.setPen(QColor(140, 150, 165, 160))
                 font = self.font()
                 font.setPointSize(15)
                 p.setFont(font)

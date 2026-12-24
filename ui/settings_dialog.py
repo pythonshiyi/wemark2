@@ -1,10 +1,10 @@
-from PySide6.QtGui import QFont, QCursor
 from PySide6.QtCore import Qt as _Qt
+from PySide6.QtGui import QFont, QCursor
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QTabWidget, QWidget,
+    QDialog, QVBoxLayout, QHBoxLayout, QTabWidget, QWidget, QFrame,
     QLabel, QLineEdit, QSpinBox, QComboBox, QDoubleSpinBox,
     QPushButton, QFormLayout, QGroupBox, QCheckBox, QMessageBox,
-    QPlainTextEdit, QApplication,
+    QPlainTextEdit, QScrollArea, QApplication,
 )
 
 from core.config import config_manager
@@ -18,19 +18,31 @@ class SettingsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(tr("settings"))
-        self.setMinimumSize(620, 560)
+        self.setObjectName("SettingsDialog")
+        self.setMinimumSize(660, 560)
+        self.resize(720, 740)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 14)
-        layout.setSpacing(12)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(10)
+
+        header = QLabel(f"⚙  {tr('settings')}")
+        header.setProperty("role", "dialogTitle")
+        layout.addWidget(header)
+        sections = QLabel("  ·  ".join([
+            tr("settings_tab_ai"), tr("settings_tab_editor"),
+            tr("settings_tab_appearance"), tr("settings_tab_image_host"),
+        ]))
+        sections.setProperty("role", "dialogDesc")
+        layout.addWidget(sections)
 
         tabs = QTabWidget()
         tabs.setDocumentMode(True)
-        tabs.addTab(self._create_ai_tab(), tr("settings_tab_ai"))
-        tabs.addTab(self._create_editor_tab(), tr("settings_tab_editor"))
-        tabs.addTab(self._create_appearance_tab(), tr("settings_tab_appearance"))
-        tabs.addTab(self._create_image_host_tab(), tr("settings_tab_image_host"))
-        layout.addWidget(tabs)
+        tabs.addTab(self._wrap_scroll(self._create_ai_tab()), tr("settings_tab_ai"))
+        tabs.addTab(self._wrap_scroll(self._create_editor_tab()), tr("settings_tab_editor"))
+        tabs.addTab(self._wrap_scroll(self._create_appearance_tab()), tr("settings_tab_appearance"))
+        tabs.addTab(self._wrap_scroll(self._create_image_host_tab()), tr("settings_tab_image_host"))
+        layout.addWidget(tabs, 1)
 
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
@@ -48,11 +60,21 @@ class SettingsDialog(QDialog):
         self._load()
 
     @staticmethod
+    def _wrap_scroll(widget: QWidget) -> QScrollArea:
+        area = QScrollArea()
+        area.setObjectName("SettingsScroll")
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setHorizontalScrollBarPolicy(_Qt.ScrollBarAlwaysOff)
+        area.setWidget(widget)
+        return area
+
+    @staticmethod
     def _form_group(title: str) -> tuple:
         group = QGroupBox(title)
         form = QFormLayout(group)
-        form.setContentsMargins(14, 12, 14, 12)
-        form.setSpacing(8)
+        form.setContentsMargins(14, 12, 14, 10)
+        form.setSpacing(7)
         return group, form
 
     # ── AI 助手 ──

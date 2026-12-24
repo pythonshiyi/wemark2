@@ -4,12 +4,12 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QToolBar,
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QToolBar, QFrame,
     QStatusBar, QPushButton, QLabel,
     QFileDialog, QMessageBox, QApplication, QProgressBar,
     QDockWidget, QSizePolicy,
 )
-from PySide6.QtGui import QAction, QShortcut, QKeySequence
+from PySide6.QtGui import QAction, QIcon, QShortcut, QKeySequence
 
 from core.i18n import tr
 from core.pipeline import RenderPipeline
@@ -62,8 +62,11 @@ class MainWindow(QMainWindow):
         template = config_manager.get("template.last_used", "default")
         self._template_selector.set_current_template(template)
 
+        if self._editor:
+            self._apply_editor_settings(self._editor)
         self._apply_editor_state()
         self._sync_menu_toggles()
+        self._update_counts()
         self.setWindowTitle(self._base_title)
 
     def _init_ui(self):
@@ -73,21 +76,94 @@ class MainWindow(QMainWindow):
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
 
+        # 应用图标：与品牌徽标一致的绿色 W
+        try:
+            icon_file = Path(__file__).resolve().parent.parent / "assets" / "icons" / "app.svg"
+            if icon_file.exists():
+                self.setWindowIcon(QIcon(str(icon_file)))
+        except Exception:
+            pass
+
         toolbar = QToolBar()
         toolbar.setObjectName("AppToolBar")
         toolbar.setMovable(False)
         toolbar.setFloatable(False)
         self.addToolBar(toolbar)
 
-        # ── 模板选择 ──
-        self._template_label = QLabel(tr("template_label"))
-        self._template_label.setProperty("role", "muted")
-        toolbar.addWidget(self._template_label)
-        self._template_selector = TemplateSelector()
-        toolbar.addWidget(self._template_selector)
-        toolbar.addSeparator()
+        # 顶部命令栏拆为两行：第一行文档/模板/主操作，第二行格式与 AI 工具
+        top_bar = QWidget()
+        top_bar.setObjectName("TopBar")
+        top_bar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        top_layout = QVBoxLayout(top_bar)
+        top_layout.setContentsMargins(14, 8, 14, 8)
+        top_layout.setSpacing(6)
 
-        # ── Markdown 格式工具栏（紧凑图标按钮） ──
+        # ── 第一行：品牌 + 模板 + 发布操作 ──
+        primary_row = QHBoxLayout()
+        primary_row.setContentsMargins(0, 0, 0, 0)
+        primary_row.setSpacing(10)
+
+        brand_badge = QLabel("微")
+        brand_badge.setProperty("role", "brandBadge")
+        brand_badge.setFixedSize(28, 28)
+        brand_badge.setAlignment(Qt.AlignCenter)
+        primary_row.addWidget(brand_badge)
+
+        brand_box = QVBoxLayout()
+        brand_box.setContentsMargins(0, 0, 0, 0)
+        brand_box.setSpacing(0)
+        self._brand_title = QLabel("微墨 WeMark")
+        self._brand_title.setProperty("role", "brandTitle")
+        self._brand_sub = QLabel("公众号 Markdown 排版工作台")
+        self._brand_sub.setProperty("role", "brandSub")
+        brand_box.addWidget(self._brand_title)
+        brand_box.addWidget(self._brand_sub)
+        primary_row.addLayout(brand_box)
+        primary_row.addSpacing(4)
+
+        divider1 = QFrame()
+        divider1.setProperty("role", "toolbarDivider")
+        divider1.setFixedHeight(24)
+        primary_row.addWidget(divider1)
+
+        self._template_label = QLabel(tr("template_label"))
+        self._template_label.setProperty("role", "sectionLabel")
+        primary_row.addWidget(self._template_label)
+        self._template_selector = TemplateSelector()
+        self._template_selector.setMinimumWidth(190)
+        self._template_selector.setMaximumWidth(230)
+        primary_row.addWidget(self._template_selector)
+
+        primary_row.addStretch(1)
+
+        self._shortcut_hint = QLabel("Ctrl + Shift + C")
+        self._shortcut_hint.setObjectName("ShortcutHint")
+        primary_row.addWidget(self._shortcut_hint)
+
+        # ── 右侧主操作：复制公众号、导出中心 ──
+        self._copy_wx_btn = QPushButton(tr("btn_copy_wechat"))
+        self._copy_wx_btn.setProperty("role", "primary")
+        self._copy_wx_btn.setToolTip(tr("tip_copy_wechat"))
+        self._copy_wx_btn.setCursor(Qt.PointingHandCursor)
+        primary_row.addWidget(self._copy_wx_btn)
+
+        self._export_btn = QPushButton(tr("btn_export"))
+        self._export_btn.setProperty("role", "outline")
+        self._export_btn.setToolTip(tr("tip_export"))
+        self._export_btn.setCursor(Qt.PointingHandCursor)
+        primary_row.addWidget(self._export_btn)
+        top_layout.addLayout(primary_row)
+
+        # ── 第二行：格式工具栏 + AI 快捷动作 ──
+        format_row = QHBoxLayout()
+        format_row.setContentsMargins(0, 0, 0, 0)
+        format_row.setSpacing(3)
+
+        fmt_label = QLabel(tr("menu_format"))
+        fmt_label.setProperty("role", "sectionLabel")
+        format_row.addWidget(fmt_label)
+        format_row.addSpacing(4)
+
         md_actions = [
             ("B", tr("toolbar_bold"), lambda: self._editor_act("apply_bold"), "bold"),
             ("I", tr("toolbar_italic"), lambda: self._editor_act("apply_italic"), "italic"),
@@ -111,6 +187,8 @@ class MainWindow(QMainWindow):
             btn.setToolTip(tip)
             btn.setProperty("role", "tool")
             btn.setCursor(Qt.PointingHandCursor)
+            btn.setMinimumWidth(28)
+            btn.setFixedHeight(28)
             font = btn.font()
             if font_kind == "bold":
                 font.setBold(True)
@@ -122,14 +200,23 @@ class MainWindow(QMainWindow):
                 font.setFamily("Consolas")
             btn.setFont(font)
             btn.clicked.connect(slot)
-            toolbar.addWidget(btn)
+            format_row.addWidget(btn)
             # 按「行内格式 / 标题 / 列表与引用 / 插入」分组
             if idx in (3, 6, 10):
-                toolbar.addSeparator()
+                div = QFrame()
+                div.setProperty("role", "toolbarDivider")
+                div.setFixedHeight(20)
+                format_row.addWidget(div)
 
-        toolbar.addSeparator()
+        divider2 = QFrame()
+        divider2.setProperty("role", "toolbarDivider")
+        divider2.setFixedHeight(20)
+        format_row.addWidget(divider2)
 
-        # ── AI 快捷动作 ──
+        ai_label = QLabel("AI")
+        ai_label.setProperty("role", "sectionLabel")
+        format_row.addWidget(ai_label)
+        format_row.addSpacing(4)
         ai_actions = [
             ("✍", tr("toolbar_ai_continue"), "continue_writing"),
             ("✨", tr("toolbar_ai_polish"), "polish"),
@@ -141,25 +228,18 @@ class MainWindow(QMainWindow):
             btn.setToolTip(tip)
             btn.setProperty("role", "ai")
             btn.setCursor(Qt.PointingHandCursor)
+            btn.setFixedHeight(28)
+            btn.setMinimumWidth(34)
             btn.clicked.connect(lambda checked=False, a=action: self._trigger_ai_action(a))
-            toolbar.addWidget(btn)
+            format_row.addWidget(btn)
 
-        # ── 右侧主操作：复制公众号、导出中心 ──
-        spacer = QWidget()
-        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        toolbar.addWidget(spacer)
+        format_row.addStretch(1)
+        self._mode_hint = QLabel("Markdown · UTF-8")
+        self._mode_hint.setObjectName("ShortcutHint")
+        format_row.addWidget(self._mode_hint)
+        top_layout.addLayout(format_row)
 
-        self._copy_wx_btn = QPushButton(f"📋 {tr('btn_copy_wechat')}")
-        self._copy_wx_btn.setProperty("role", "primary")
-        self._copy_wx_btn.setToolTip(tr("tip_copy_wechat"))
-        self._copy_wx_btn.setCursor(Qt.PointingHandCursor)
-        toolbar.addWidget(self._copy_wx_btn)
-
-        self._export_btn = QPushButton(f"📦 {tr('btn_export')}")
-        self._export_btn.setProperty("role", "outline")
-        self._export_btn.setToolTip(tr("tip_export"))
-        self._export_btn.setCursor(Qt.PointingHandCursor)
-        toolbar.addWidget(self._export_btn)
+        toolbar.addWidget(top_bar)
 
         self._shortcuts = [
             QShortcut(QKeySequence("Ctrl+Shift+E"), self, self._show_export),
@@ -210,6 +290,10 @@ class MainWindow(QMainWindow):
 
         self._status_bar = QStatusBar()
         self.setStatusBar(self._status_bar)
+
+        self._doc_mode_label = QLabel("Markdown")
+        self._doc_mode_label.setObjectName("DocModeLabel")
+        self._status_bar.addWidget(self._doc_mode_label)
 
         self._word_label = QLabel("")
         self._word_label.setObjectName("WordCountLabel")
@@ -792,23 +876,28 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton, QCheckBox
 
         dialog = QDialog(self)
+        dialog.setObjectName("FindDialog")
         dialog.setModal(False)
         dialog.setWindowTitle(tr("find_title"))
-        dialog.setMinimumWidth(420)
+        dialog.setMinimumWidth(460)
         dialog.setAttribute(Qt.WA_DeleteOnClose, False)
         layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
 
         self._find_input = QLineEdit()
         self._find_input.setPlaceholderText(tr("find_placeholder"))
         layout.addWidget(self._find_input)
 
         opt_row = QHBoxLayout()
+        opt_row.setSpacing(14)
         self._find_case = QCheckBox(tr("find_case_sensitive"))
         self._find_whole = QCheckBox(tr("find_whole_word"))
         self._find_regex = QCheckBox(tr("find_regex"))
         opt_row.addWidget(self._find_case)
         opt_row.addWidget(self._find_whole)
         opt_row.addWidget(self._find_regex)
+        opt_row.addStretch(1)
         layout.addLayout(opt_row)
 
         self._replace_input = QLineEdit()
@@ -816,15 +905,20 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._replace_input)
 
         btn_layout = QHBoxLayout()
+        btn_layout.setSpacing(8)
         find_btn = QPushButton(tr("find_next"))
+        find_btn.setProperty("role", "accent")
         find_btn.clicked.connect(lambda: self._do_find())
         btn_layout.addWidget(find_btn)
         replace_btn = QPushButton(tr("find_replace"))
+        replace_btn.setProperty("role", "outline")
         replace_btn.clicked.connect(lambda: self._do_replace())
         btn_layout.addWidget(replace_btn)
         replace_all_btn = QPushButton(tr("find_replace_all"))
+        replace_all_btn.setProperty("role", "outline")
         replace_all_btn.clicked.connect(lambda: self._do_replace_all())
         btn_layout.addWidget(replace_all_btn)
+        btn_layout.addStretch(1)
         layout.addLayout(btn_layout)
 
         self._find_dialog = dialog
@@ -998,9 +1092,9 @@ class MainWindow(QMainWindow):
 
     def _refresh_ui_text(self):
         self._template_label.setText(tr("template_label"))
-        self._copy_wx_btn.setText(f"📋 {tr('btn_copy_wechat')}")
+        self._copy_wx_btn.setText(tr("btn_copy_wechat"))
         self._copy_wx_btn.setToolTip(tr("tip_copy_wechat"))
-        self._export_btn.setText(f"📦 {tr('btn_export')}")
+        self._export_btn.setText(tr("btn_export"))
         self._export_btn.setToolTip(tr("tip_export"))
         self._preview_dock.setWindowTitle(tr("preview_tab"))
         self._ai_dock.setWindowTitle(tr("ai_tab"))

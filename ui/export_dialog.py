@@ -1,4 +1,4 @@
-from PySide6.QtCore import QMarginsF
+from PySide6.QtCore import QMarginsF, Qt
 from PySide6.QtGui import (
     QPixmap, QPainter, QColor, QTextDocument, QPageLayout, QPageSize,
 )
@@ -41,11 +41,15 @@ class ExportDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.setSpacing(8)
-        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setContentsMargins(24, 20, 24, 20)
 
-        title = QLabel(tr("export_select"))
+        title = QLabel(f"📦 {tr('export_title')}")
         title.setProperty("role", "dialogTitle")
         layout.addWidget(title)
+        subtitle = QLabel(tr("export_select"))
+        subtitle.setProperty("role", "dialogDesc")
+        layout.addWidget(subtitle)
+        layout.addSpacing(6)
 
         from core import image_hosting
         self._upload_cb = QCheckBox(tr("export_upload_images"))
@@ -68,7 +72,7 @@ class ExportDialog(QDialog):
         self._progress = QProgressBar()
         self._progress.setVisible(False)
         layout.addWidget(self._progress)
-        layout.addStretch()
+        layout.addStretch(1)
 
         btn_close = QPushButton(tr("export_close"))
         btn_close.setProperty("role", "ghost")
@@ -80,6 +84,8 @@ class ExportDialog(QDialog):
     def _add_option(layout, label: str, slot):
         btn = QPushButton(label)
         btn.setProperty("role", "option")
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setMinimumHeight(46)
         btn.clicked.connect(slot)
         layout.addWidget(btn)
         return btn

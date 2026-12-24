@@ -13,6 +13,7 @@ from PySide6.QtGui import QFont, QIcon
 
 from core.i18n import tr
 from core.config import config_manager
+from core.theme import colors as _theme_colors
 from core.ai_client import ai_client
 from core import conversation_manager as cm
 from core.prompt_manager import prompt_manager, Prompt
@@ -137,6 +138,7 @@ class ChatBubble(QFrame):
     @staticmethod
     def _render_markdown(text: str) -> str:
         """轻量 Markdown → Qt 富文本 HTML（够用且不引入第三方依赖）。"""
+        pal = _theme_colors(config_manager.get("theme", "light"))
         text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         stash: list = []
 
@@ -149,13 +151,16 @@ class ChatBubble(QFrame):
             lang = (m.group(1) or "").strip()
             code = m.group(2)
             header = (
-                '<div style="font-size:10px;color:#888;padding:2px 12px;background:#eee;'
-                'border-radius:4px 4px 0 0;border-left:3px solid #1a73e8;">'
+                f'<div style="font-size:10px;color:{pal["text_faint"]};'
+                f'padding:3px 12px;background:{pal["surface_alt"]};'
+                f'border:1px solid {pal["border"]};border-bottom:none;'
+                f'border-radius:6px 6px 0 0;border-left:3px solid {pal["accent"]};">'
                 f'{lang if lang else "code"}</div>'
             )
             body = (
-                f'<pre style="background:#f5f5f5;color:#333;padding:8px 12px;'
-                f'border-radius:0 0 4px 4px;border-left:3px solid #1a73e8;'
+                f'<pre style="background:{pal["code_bg"]};color:{pal["text"]};'
+                f'padding:9px 12px;border-radius:0 0 6px 6px;'
+                f'border:1px solid {pal["border"]};border-left:3px solid {pal["accent"]};'
                 f'margin:0 0 8px 0;font-family:Consolas,monospace;font-size:12px;'
                 f'white-space:pre-wrap;overflow-x:auto;">{code}</pre>'
             )
@@ -167,8 +172,8 @@ class ChatBubble(QFrame):
         text = re.sub(
             r'`([^`\n]+)`',
             lambda m: _put(
-                '<code style="background:#f0f0f0;color:#c7254e;padding:1px 4px;'
-                f'border-radius:2px;">{m.group(1)}</code>'),
+                f'<code style="background:{pal["code_bg"]};color:{pal["accent_text"]};'
+                f'padding:1px 5px;border-radius:3px;">{m.group(1)}</code>'),
             text,
         )
 
@@ -179,7 +184,7 @@ class ChatBubble(QFrame):
                 return m.group(0)
             safe_url = url.replace('"', "&quot;")
             return _put(
-                f'<a href="{safe_url}" style="color:#1a73e8;text-decoration:underline;">{label}</a>')
+                f'<a href="{safe_url}" style="color:{pal["accent_text"]};text-decoration:underline;">{label}</a>')
 
         text = re.sub(r'\[([^\]]+)\]\(([^)\s]+)\)', _link_replacer, text)
 
@@ -198,11 +203,11 @@ class ChatBubble(QFrame):
                 level = len(hm.group(1))
                 size = max(13, 19 - level)
                 out_lines.append(
-                    f'<div style="font-size:{size}px;font-weight:bold;color:#1f2328;'
+                    f'<div style="font-size:{size}px;font-weight:bold;color:{pal["text"]};'
                     f'margin:6px 0 2px 0;">{hm.group(2)}</div>')
                 continue
             if re.match(r'^(-{3,}|\*{3,}|_{3,})$', stripped):
-                out_lines.append('<hr style="border:none;border-top:1px solid #ddd;margin:6px 0;">')
+                out_lines.append(f'<hr style="border:none;border-top:1px solid {pal["border"]};margin:6px 0;">')
                 continue
             bm = re.match(r'^(\s*)[-*+]\s+(.*)$', line)
             if bm:
@@ -219,8 +224,8 @@ class ChatBubble(QFrame):
             qm = re.match(r'^\s*&gt;\s?(.*)$', line)
             if qm:
                 out_lines.append(
-                    '<div style="border-left:3px solid #d0d7de;padding-left:8px;'
-                    f'color:#57606a;margin:3px 0;">{qm.group(1)}</div>')
+                    f'<div style="border-left:3px solid {pal["border_strong"]};padding-left:8px;'
+                    f'color:{pal["text_muted"]};margin:3px 0;">{qm.group(1)}</div>')
                 continue
             out_lines.append(line)
 
@@ -673,6 +678,7 @@ class AIPanel(QWidget):
         char_layout.addRow(tr("prompt_mgr_char_icon_label"), self._pm_char_icon)
 
         self._pm_char_greeting = QTextEdit()
+        self._pm_char_greeting.setObjectName("PromptGreeting")
         self._pm_char_greeting.setPlaceholderText(tr("prompt_mgr_char_greeting_ph"))
         self._pm_char_greeting.setMaximumHeight(60)
         char_layout.addRow(tr("prompt_mgr_char_greeting_label"), self._pm_char_greeting)
@@ -956,8 +962,14 @@ class AIPanel(QWidget):
         self._welcome = QFrame()
         self._welcome.setObjectName("WelcomePanel")
         wl = QVBoxLayout(self._welcome)
-        wl.setContentsMargins(18, 24, 18, 20)
+        wl.setContentsMargins(22, 28, 22, 22)
         wl.setSpacing(8)
+        icon = QLabel("✦")
+        icon.setProperty("role", "welcomeIcon")
+        icon.setFixedSize(44, 44)
+        icon.setAlignment(Qt.AlignCenter)
+        wl.addWidget(icon, 0, Qt.AlignHCenter)
+        wl.addSpacing(4)
         t = QLabel(tr("ai_welcome_title"))
         t.setProperty("role", "welcomeTitle")
         t.setAlignment(Qt.AlignCenter)
@@ -967,7 +979,7 @@ class AIPanel(QWidget):
         d.setAlignment(Qt.AlignCenter)
         d.setWordWrap(True)
         wl.addWidget(d)
-        wl.addSpacing(10)
+        wl.addSpacing(14)
 
         # 快捷动作芯片：与主工具栏共享同一套 AI 动作，降低新用户上手成本
         wl.addWidget(self._build_welcome_quick_actions())
@@ -1047,22 +1059,23 @@ class AIPanel(QWidget):
         input_frame = QFrame()
         input_frame.setObjectName("InputBar")
         il = QHBoxLayout(input_frame)
-        il.setContentsMargins(8, 8, 8, 8)
-        il.setSpacing(6)
+        il.setContentsMargins(10, 10, 10, 10)
+        il.setSpacing(8)
 
         self._input = QTextEdit()
+        self._input.setObjectName("AiInput")
         self._input.setPlaceholderText(tr("ai_input_placeholder"))
-        self._input.setMaximumHeight(84)
+        self._input.setMaximumHeight(88)
         self._input.setAcceptRichText(False)
         self._input.installEventFilter(self)
-        il.addWidget(self._input)
+        il.addWidget(self._input, 1)
 
         bl = QVBoxLayout()
-        bl.setSpacing(4)
+        bl.setSpacing(5)
 
         self._send_btn = QPushButton(tr("ai_send"))
         self._send_btn.setToolTip(tr("ai_tip_send"))
-        self._send_btn.setFixedSize(54, 32)
+        self._send_btn.setFixedSize(62, 34)
         self._send_btn.setProperty("role", "accent")
         self._send_btn.setCursor(Qt.PointingHandCursor)
         self._send_btn.clicked.connect(self._send)
@@ -1070,7 +1083,7 @@ class AIPanel(QWidget):
 
         self._stop_btn = QPushButton(f"■ {tr('ai_stop')}")
         self._stop_btn.setToolTip(tr("ai_tip_stop"))
-        self._stop_btn.setFixedSize(54, 32)
+        self._stop_btn.setFixedSize(62, 34)
         self._stop_btn.setVisible(False)
         self._stop_btn.setProperty("role", "danger")
         self._stop_btn.setCursor(Qt.PointingHandCursor)
@@ -1079,7 +1092,7 @@ class AIPanel(QWidget):
 
         self._clear_btn = QPushButton(tr("ai_clear"))
         self._clear_btn.setToolTip(tr("ai_tip_clear"))
-        self._clear_btn.setFixedSize(54, 24)
+        self._clear_btn.setFixedSize(62, 24)
         self._clear_btn.setProperty("role", "ghost")
         self._clear_btn.setCursor(Qt.PointingHandCursor)
         self._clear_btn.clicked.connect(lambda: self._clear() if self._confirm_clear() else None)

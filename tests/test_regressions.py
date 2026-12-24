@@ -503,6 +503,15 @@ class TestExportFallback:
         assert web_export._base_url(str(tmp_path)).isLocalFile()
         assert web_export._READY_JS.strip().startswith("(function")
 
+    def test_tile_offsets_clamp_last_screen(self):
+        from ui.web_export import _tile_offsets
+        offsets = _tile_offsets(15000, 1400)
+        assert offsets[:10] == list(range(0, 14000, 1400))
+        # 最后一屏必须贴底滚动（13600），否则浏览器会夹紧滚动值导致拼接错位
+        assert offsets[-1] == 13600
+        assert _tile_offsets(14000, 1400)[-1] == 12600
+        assert _tile_offsets(300, 1400) == [0]
+
 
 class TestUIDesignSystem:
     def test_stylesheets_define_design_roles(self):
@@ -531,6 +540,16 @@ class TestUIDesignSystem:
         dlg = SettingsDialog()
         tabs = dlg.findChild(QTabWidget)
         assert tabs is not None and tabs.count() == 4
+
+    def test_theme_icons_exist_and_are_referenced(self):
+        from core import theme
+        icon_dir = Path(theme.__file__).resolve().parent.parent / "assets" / "icons"
+        for name in ("app.svg", "close.svg", "check.svg", "chevron-down.svg", "chevron-up.svg"):
+            assert (icon_dir / name).exists(), name
+        for mode in ("light", "dark"):
+            sheet = theme.get_stylesheet(mode)
+            assert "check.svg" in sheet and "chevron-down.svg" in sheet
+            assert 'role="tool"' in sheet and 'role="primary"' in sheet
 
     def test_ai_welcome_quick_action_chips_emit(self, qapp):
         from PySide6.QtWidgets import QPushButton

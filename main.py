@@ -1,6 +1,9 @@
 import sys
 import traceback
 
+from pathlib import Path
+
+from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication
 
 from ui.main_window import MainWindow
@@ -22,6 +25,11 @@ def main():
     app.setApplicationName("WeMark")
     app.setApplicationDisplayName("微墨 (WeMark)")
     app.setOrganizationName("WeMarkTeam")
+    app.setStyle("Fusion")
+    app.setFont(QFont("Microsoft YaHei UI", 10))
+    icon_file = Path(__file__).resolve().parent / "assets" / "icons" / "app.svg"
+    if icon_file.exists():
+        app.setWindowIcon(QIcon(str(icon_file)))
 
     try:
         window = MainWindow()

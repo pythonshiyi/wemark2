@@ -8,7 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEventLoop, QMarginsF, QSize, QSizeF, QTimer, QUrl, Qt
+from PySide6.QtCore import QEventLoop, QMarginsF, QRect, QSize, QSizeF, QTimer, QUrl, Qt
 from PySide6.QtGui import (
     QColor, QImage, QPageLayout, QPageSize, QPainter, QPixmap,
 )
@@ -248,23 +248,43 @@ def _render_pixmap_via_pdf(page, width: int, dpi: int, content_height: int) -> Q
         _safe_unlink(tmp)
 
 
+def _tile_offsets(total_h: int, tile_h: int) -> list:
+    """计算每一屏的滚动位置；最后一屏贴底滚动，避免被浏览器夹紧后错位。"""
+    offsets = []
+    y = 0
+    while y < total_h:
+        offsets.append(max(0, min(y, total_h - tile_h)))
+        y += tile_h
+    return offsets
+
+
 def _render_pixmap_tiled(html: str, width: int, base_path: str = None,
-                         parent=None, timeout_ms: int = PRINT_TIMEOUT_MS) -> QPixmap:
-    """超长文档降级方案：隐藏 WebEngineView 分块滚动截图后纵向拼接。"""
+                         parent=None, timeout_ms: int = PRINT_TIMEOUT_MS,
+                         dpi: int = 2) -> QPixmap:
+    """超长文档降级方案：隐藏 WebEngineView 分块滚动截图后纵向拼接。
+
+    通过 zoomFactor 抵消屏幕缩放比例，保证输出宽度稳定为 ``width * dpi``；
+    拼接时直接按物理像素绘制 QImage，避免高分屏下 DPR 造成缩放/错位。
+    """
     view = QWebEngineView(parent)
     view.setAttribute(Qt.WA_DontShowOnScreen, True)
     tile_h = 1400
     view.resize(width, tile_h)
     view.show()
-    page = view.page()
     try:
-        settings = page.settings()
-        settings.setAttribute(QWebEngineSettings.LocalContentCanAccessFileUrls, True)
-        settings.setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, True)
-        page.setBackgroundColor(QColor("#ffffff"))
-    except Exception:
-        pass
-    try:
+        dpr = view.devicePixelRatioF() or 1.0
+        render_scale = max(0.1, float(dpi) / dpr)
+        page = view.page()
+        page.setZoomFactor(render_scale)
+        view.resize(max(1, round(width * render_scale)),
+                    max(1, round(tile_h * render_scale)))
+        try:
+            settings = page.settings()
+            settings.setAttribute(QWebEngineSettings.LocalContentCanAccessFileUrls, True)
+            settings.setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, True)
+            page.setBackgroundColor(QColor("#ffffff"))
+        except Exception:
+            pass
         _load_html(page, html, _base_url(base_path))
         _wait_ready(page)
         total_h = _content_height(page)
@@ -272,22 +292,30 @@ def _render_pixmap_tiled(html: str, width: int, base_path: str = None,
             raise WebExportError("无法计算长图高度")
         _run_js(page, "window.scrollTo(0, 0);", 1000)
         _spin(120)
-        first = view.grab()
-        ratio = (first.width() / float(max(1, width))) or 1.0
-        canvas = QPixmap(first.width(), max(1, int(round(total_h * ratio))))
+        first = view.grab().toImage()
+        first.setDevicePixelRatio(1.0)
+        px_per_css = first.width() / float(max(1, width)) or 1.0
+        canvas_h = max(1, int(round(total_h * px_per_css)))
+        canvas = QImage(first.width(), canvas_h, QImage.Format_RGB32)
         canvas.fill(QColor("#ffffff"))
         painter = QPainter(canvas)
         try:
-            y = 0
-            while y < total_h:
-                _run_js(page, f"window.scrollTo(0, {y});", 1000)
-                _spin(80)
-                shot = view.grab()
-                painter.drawPixmap(0, int(round(y * ratio)), shot)
-                y += tile_h
+            for actual_y in _tile_offsets(total_h, tile_h):
+                _run_js(page, f"window.scrollTo(0, {actual_y});", 1000)
+                _spin(100)
+                shot = view.grab().toImage()
+                shot.setDevicePixelRatio(1.0)
+                py = int(round(actual_y * px_per_css))
+                ph = int(round(min(tile_h, total_h - actual_y) * px_per_css))
+                if ph > 0:
+                    painter.drawImage(
+                        QRect(0, py, first.width(), ph),
+                        shot,
+                        QRect(0, 0, shot.width(), shot.height()),
+                    )
         finally:
             painter.end()
-        return canvas
+        return QPixmap.fromImage(canvas)
     finally:
         view.hide()
         view.deleteLater()
@@ -307,7 +335,7 @@ def export_pixmap(html: str, width: int = 540, dpi: int = 2,
                 logger.warning("Long-image single-page PDF failed, fallback to tiling: %s", e)
     finally:
         page.deleteLater()
-    return _render_pixmap_tiled(html, width, base_path, parent, timeout_ms)
+    return _render_pixmap_tiled(html, width, base_path, parent, timeout_ms, dpi=dpi)
 
 
 def export_png(html: str, path: str, width: int = 540, dpi: int = 2,
