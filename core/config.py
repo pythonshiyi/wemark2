@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from core.logger import get_logger
+from core import secret_store
 
 logger = get_logger("config")
 
@@ -57,6 +58,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "deepseek_auto_title": True,
         "deepseek_safety_check": "low",
         "image_detail": "auto",
+        "document_parse_mode": "rich_layout_recognition",
     },
     "language": "zh-CN",
     "theme": "light",
@@ -91,18 +93,33 @@ def _deep_merge(base: dict, override: dict) -> dict:
 class ConfigManager:
     def __init__(self):
         self._lock = threading.Lock()
+        self._needs_secret_migration = False
         self._config = self._load()
+        if self._needs_secret_migration:
+            with self._lock:
+                self._save_locked()
 
     def _load(self) -> Dict[str, Any]:
         path = _config_path()
+        merged = None
         if path.exists():
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     user = json.load(f)
-                return _deep_merge(DEFAULT_CONFIG, user)
+                merged = _deep_merge(DEFAULT_CONFIG, user)
             except Exception as e:
                 logger.error(f"Failed to load config: {e}")
-        return copy.deepcopy(DEFAULT_CONFIG)
+        if merged is None:
+            merged = copy.deepcopy(DEFAULT_CONFIG)
+        ai = merged.get("ai")
+        if isinstance(ai, dict):
+            key = ai.get("api_key", "")
+            if isinstance(key, str) and key:
+                if secret_store.is_protected(key):
+                    ai["api_key"] = secret_store.unprotect(key)
+                else:
+                    self._needs_secret_migration = True
+        return merged
 
     def save(self) -> bool:
         with self._lock:
@@ -110,12 +127,19 @@ class ConfigManager:
 
     def _save_locked(self) -> bool:
         try:
-            data = json.dumps(self._config, ensure_ascii=False, indent=2)
+            data_obj = copy.deepcopy(self._config)
+            ai = data_obj.get("ai")
+            if isinstance(ai, dict):
+                key = ai.get("api_key", "")
+                if isinstance(key, str) and key:
+                    ai["api_key"] = secret_store.protect(key)
+            data = json.dumps(data_obj, ensure_ascii=False, indent=2)
             path = _config_path()
             tmp = path.with_name(path.name + ".tmp")
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write(data)
             os.replace(tmp, path)
+            self._needs_secret_migration = False
             return True
         except Exception as e:
             logger.error(f"Failed to save config: {e}")

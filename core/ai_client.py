@@ -355,6 +355,101 @@ class UsageInfo:
     fetch_count: int = 0
 
 
+class StreamCancelled(RuntimeError):
+    """流式请求被用户取消。"""
+    pass
+
+
+class StreamCancelToken:
+    """跨线程取消令牌，可关闭底层流式响应以尽快中断网络读取。"""
+
+    def __init__(self):
+        self._event = threading.Event()
+        self._closer = None
+        self._lock = threading.Lock()
+
+    def attach_closer(self, closer):
+        with self._lock:
+            self._closer = closer
+            cancelled = self._event.is_set()
+        if cancelled and callable(closer):
+            try:
+                closer()
+            except Exception:
+                pass
+
+    def detach_closer(self, closer=None):
+        with self._lock:
+            if closer is None or self._closer is closer:
+                self._closer = None
+
+    def cancel(self):
+        self._event.set()
+        with self._lock:
+            closer = self._closer
+        if callable(closer):
+            try:
+                closer()
+            except Exception:
+                pass
+
+    def is_cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def raise_if_cancelled(self):
+        if self._event.is_set():
+            raise StreamCancelled("已取消")
+
+
+@dataclass
+class AIErrorInfo:
+    code: str
+    message: str
+    detail: str = ""
+    retryable: bool = False
+
+
+def classify_ai_error(exc: Exception) -> AIErrorInfo:
+    """把各服务商异常归类为可展示的错误信息。"""
+    status = AIClient._extract_status(exc) if isinstance(exc, Exception) else None
+    raw = str(exc) or type(exc).__name__
+    low = raw.lower()
+    detail = raw.strip()
+    if len(detail) > 400:
+        detail = detail[:400] + "…"
+    retryable = bool(AIClient._is_retryable(exc, status)) if isinstance(exc, Exception) else False
+    code, message = "unknown", "AI 请求失败"
+    if status in (401, 403) or "invalid api key" in low or "unauthorized" in low or "incorrect api key" in low:
+        code, message = "auth", "API Key 无效或没有访问权限，请检查设置中的 API Key 与接口地址"
+    elif status == 402 or "insufficient balance" in low or "insufficient_quota" in low or "余额不足" in raw:
+        code, message = "insufficient_balance", "账户余额不足或额度已用尽"
+    elif status == 429 or "rate limit" in low or "too many requests" in low:
+        code, message = "rate_limit", "请求过于频繁或触发限流，请稍后重试"
+    elif status == 413 or "too large" in low or "request entity" in low:
+        code, message = "too_large", "请求内容过大，请减少图片、文件或上下文后重试"
+    elif ("context" in low and ("length" in low or "too long" in low or "maximum" in low)) \
+            or "maximum context" in low or "token limit" in low or "上下文" in raw:
+        code, message = "context_too_long", "上下文长度超过模型上限，请精简内容或缩短对话"
+    elif "content_filter" in low or "content filter" in low or "safety" in low \
+            or "content exists risk" in low or "risk" in low and "content" in low:
+        code, message = "content_filter", "内容触发安全审核，请修改后重试"
+    elif "model" in low and ("not found" in low or "does not exist" in low or "not available" in low) \
+            or status == 404 and "model" in low:
+        code, message = "model_not_found", "模型不存在或当前账号不可用，请检查模型名称"
+    elif status == 400 or status == 422:
+        code, message = "invalid_request", "请求参数不被当前模型或接口支持"
+    elif retryable or status in (408, 500, 502, 503, 504, 529) \
+            or any(k in low for k in ("timeout", "timed out", "connection", "network", "overloaded")):
+        code, message = "network", "网络连接失败或服务暂时不可用，请检查网络或稍后重试"
+    if detail and detail not in message:
+        message = f"{message}\n{detail}"
+    return AIErrorInfo(code=code, message=message, detail=detail, retryable=retryable)
+
+
+def format_ai_error(exc: Exception) -> str:
+    return classify_ai_error(exc).message
+
+
 @dataclass
 class ChatResponse:
     """非流式聊天响应，包含主内容、思考过程、标题、工具信息与用量。"""
@@ -713,7 +808,10 @@ class AIClient:
         tool_choice=None,
         safety_check: str = None,
         user_id: str = None,
+        cancel_token: StreamCancelToken = None,
     ) -> Union[ChatResponse, Generator]:
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
         if self._active_client() is None:
             raise RuntimeError("AI 客户端未配置，请在设置中填写 API Key")
 
@@ -742,14 +840,15 @@ class AIClient:
                 effort=effort, web_search=use_web, enable_title=enable_title,
                 response_format=response_format, stop=stop, tools=tools,
                 tool_choice=tool_choice, safety_check=safety_level,
-                user_id=uid)
+                user_id=uid, cancel_token=cancel_token)
 
         try:
             return self._chat_responses(
                 messages, stream, temp, effort, think, mt, session_id,
                 enable_title=enable_title, response_format=response_format,
                 tools=tools, tool_choice=tool_choice,
-                safety_check=safety_level, user_id=uid)
+                safety_check=safety_level, user_id=uid,
+                cancel_token=cancel_token)
         except Exception as e:
             status = self._extract_status(e)
             if api_mode == "auto" and self._should_fallback_to_chat(e, status):
@@ -765,7 +864,7 @@ class AIClient:
                     enable_title=enable_title,
                     response_format=response_format, stop=stop, tools=tools,
                     tool_choice=tool_choice, safety_check=safety_level,
-                    user_id=uid)
+                    user_id=uid, cancel_token=cancel_token)
             raise
 
     # ── Responses API ──────────────────────────────────────────────
@@ -773,7 +872,7 @@ class AIClient:
     def _chat_responses(self, messages, stream, temp, effort, think, mt,
                         session_id=None, enable_title=False,
                         response_format=None, tools=None, tool_choice=None,
-                        safety_check="low", user_id=""):
+                        safety_check="low", user_id="", cancel_token=None):
         kwargs = dict(
             model=self._model,
             input=_convert_messages_for_responses(messages),
@@ -808,7 +907,7 @@ class AIClient:
                 kwargs["user"] = user_id
         response = self._call_adaptive("responses", kwargs, session_id)
         if stream:
-            return self._stream_response(response)
+            return self._stream_response(response, cancel_token=cancel_token)
         return self._parse_response(response)
 
     def _parse_response(self, response) -> ChatResponse:
@@ -842,11 +941,17 @@ class AIClient:
             title=str(title) if title else "",
         )
 
-    def _stream_response(self, response) -> Generator[dict, None, None]:
+    def _stream_response(self, response,
+                         cancel_token: StreamCancelToken = None) -> Generator[dict, None, None]:
         final_usage = None
         final_title = ""
+        closer = getattr(response, "close", None)
+        if cancel_token is not None and callable(closer):
+            cancel_token.attach_closer(closer)
         try:
             for event in response:
+                if cancel_token is not None:
+                    cancel_token.raise_if_cancelled()
                 event_type = getattr(event, "type", "") or ""
                 if event_type == "response.output_text.delta":
                     delta = getattr(event, "delta", "") or ""
@@ -883,6 +988,8 @@ class AIClient:
             if final_usage:
                 yield {"_usage": final_usage}
         finally:
+            if cancel_token is not None and callable(closer):
+                cancel_token.detach_closer(closer)
             try:
                 response.close()
             except Exception:
@@ -894,7 +1001,7 @@ class AIClient:
                           session_id=None, effort="high", web_search=False,
                           enable_title=False, response_format=None, stop=None,
                           tools=None, tool_choice=None, safety_check="low",
-                          user_id=""):
+                          user_id="", cancel_token=None):
         ds = self._is_deepseek
         kwargs = dict(
             model=self._model,
@@ -959,7 +1066,8 @@ class AIClient:
         if stream:
             return self._stream_chat_response(
                 response,
-                include_reasoning_meta=bool(ds))
+                include_reasoning_meta=bool(ds),
+                cancel_token=cancel_token)
         return self._parse_chat_response(response)
 
     @staticmethod
@@ -1030,15 +1138,21 @@ class AIClient:
         )
 
     def _stream_chat_response(self, response,
-                              include_reasoning_meta: bool = False) -> Generator[dict, None, None]:
+                              include_reasoning_meta: bool = False,
+                              cancel_token: StreamCancelToken = None) -> Generator[dict, None, None]:
         final_usage = None
         final_title = ""
         final_calls = None
         final_annotations = None
         reasoning_all = ""
         current_reasoning = ""
+        closer = getattr(response, "close", None)
+        if cancel_token is not None and callable(closer):
+            cancel_token.attach_closer(closer)
         try:
             for chunk in response:
+                if cancel_token is not None:
+                    cancel_token.raise_if_cancelled()
                 err = _attr(chunk, "error", None)
                 if err:
                     raise RuntimeError(f"API error: {err}")
@@ -1055,6 +1169,20 @@ class AIClient:
                 if event is not None:
                     event_type = (_attr(event, "type", "") or
                                   (event.get("type", "") if isinstance(event, dict) else ""))
+                    tool_info = {"type": event_type}
+                    call = _attr(event, "call", None)
+                    if isinstance(event, dict):
+                        call = event.get("call", call)
+                    if call is not None:
+                        tool_info["name"] = (_attr(call, "type", None) or
+                                             _attr(call, "name", "") or "")
+                        tool_info["kind"] = _attr(call, "kind", "") or ""
+                        action = _attr(call, "action", None)
+                        if isinstance(action, dict):
+                            tool_info["action"] = action.get("type", "")
+                        elif action is not None:
+                            tool_info["action"] = _attr(action, "type", "") or ""
+                    yield {"_tool_event": tool_info}
                     if event_type == "step_reasoning_done":
                         current_reasoning = ""
                 delta = _attr(choices[0], "delta", None)
@@ -1091,6 +1219,8 @@ class AIClient:
             if final_usage:
                 yield {"_usage": final_usage}
         finally:
+            if cancel_token is not None and callable(closer):
+                cancel_token.detach_closer(closer)
             try:
                 response.close()
             except Exception:

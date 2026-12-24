@@ -1,7 +1,7 @@
 import logging
 from pathlib import Path
 
-from core.logger import get_logger, setup_logger
+from core.logger import get_logger, setup_logger, redact_text, RedactFilter
 
 
 class TestLogger:
@@ -69,3 +69,20 @@ class TestLoggerEdgeCases:
     def test_logger_name_with_dots(self):
         logger = setup_logger("my.module.logger")
         assert logger.name == "my.module.logger"
+
+
+class TestLogRedaction:
+    def test_redacts_api_keys_and_bearer_tokens(self):
+        text = redact_text("error sk-1234567890abcdef Authorization: Bearer abc.def-123 api_key=secret")
+        assert "sk-1234567890abcdef" not in text
+        assert "abc.def-123" not in text
+        assert "api_key=secret" not in text
+        assert "REDACTED" in text
+
+    def test_filter_redacts_record_message(self):
+        import logging
+        rec = logging.LogRecord("x", logging.INFO, __file__, 1,
+                                "key is %s", ("sk-abcdefghijk",), None)
+        assert RedactFilter().filter(rec) is True
+        assert "sk-abcdefghijk" not in rec.getMessage()
+        assert "REDACTED" in rec.getMessage()

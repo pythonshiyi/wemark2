@@ -157,6 +157,14 @@ class SettingsDialog(QDialog):
         self._ai_image_detail.setToolTip(tr("settings_image_detail_tip"))
         pl.addRow(tr("settings_image_detail"), self._ai_image_detail)
 
+        self._ai_doc_mode = QComboBox()
+        self._ai_doc_mode.addItem(tr("settings_document_parse_rich"),
+                                  "rich_layout_recognition")
+        self._ai_doc_mode.addItem(tr("settings_document_parse_text"),
+                                  "text_recognition")
+        self._ai_doc_mode.setToolTip(tr("settings_document_parse_tip"))
+        pl.addRow(tr("settings_document_parse_mode"), self._ai_doc_mode)
+
         self._ai_temp = QDoubleSpinBox()
         self._ai_temp.setRange(0.0, 2.0)
         self._ai_temp.setSingleStep(0.1)
@@ -409,6 +417,10 @@ class SettingsDialog(QDialog):
         didx = self._ai_image_detail.findData(detail)
         if didx >= 0:
             self._ai_image_detail.setCurrentIndex(didx)
+        doc_mode = c.get("ai.document_parse_mode", "rich_layout_recognition")
+        dmidx = self._ai_doc_mode.findData(doc_mode)
+        if dmidx >= 0:
+            self._ai_doc_mode.setCurrentIndex(dmidx)
         self._ai_temp.setValue(c.get("ai.temperature", 1.3))
         self._ai_top_p.setValue(c.get("ai.top_p", 1.0))
         self._ai_max_tokens.setValue(c.get("ai.max_tokens", 65536))
@@ -483,6 +495,7 @@ class SettingsDialog(QDialog):
                 "deepseek_auto_title": self._ai_auto_title.isChecked(),
                 "deepseek_safety_check": "high" if self._ai_safety.isChecked() else "low",
                 "image_detail": self._ai_image_detail.currentData() or "auto",
+                "document_parse_mode": self._ai_doc_mode.currentData() or "rich_layout_recognition",
                 "temperature": self._ai_temp.value(),
                 "top_p": self._ai_top_p.value(),
                 "max_tokens": self._ai_max_tokens.value(),

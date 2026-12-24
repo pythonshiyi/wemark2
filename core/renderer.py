@@ -133,14 +133,17 @@ def _has_math(content: str) -> bool:
     return 'class="math inline"' in content or 'class="math block"' in content
 
 
+KATEX_CDN = "https://cdn.jsdelivr.net/npm/katex@0.16/dist"
+MERMAID_CDN = "https://cdn.jsdelivr.net/npm/mermaid@11/dist"
+
 KATEX_CSS = (
-    '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16/dist/katex.min.css">'
+    f'<link rel="stylesheet" href="{KATEX_CDN}/katex.min.css">'
 )
 # dollarmath 插件把公式转成 .math.inline / .math.block 元素（不含 $ 定界符），
 # 因此不能靠 auto-render 扫描文本，而是逐个元素调用 katex.render。
 KATEX_SCRIPT = (
     '<script>window.__wemarkMathDone=false;</script>'
-    '<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16/dist/katex.min.js"'
+    f'<script defer src="{KATEX_CDN}/katex.min.js"'
     ' onerror="window.__wemarkMathDone=true;"'
     ' onload="(function(){try{'
     "var els=document.querySelectorAll('.math.inline,.math.block');"
@@ -162,7 +165,7 @@ MERMAID_CSS = (
 # 否则 querySelector('.mermaid') 匹配不到任何节点而静默跳过渲染。
 MERMAID_SCRIPT = (
     '<script>window.__wemarkMermaidDone=false;</script>'
-    '<script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"'
+    f'<script defer src="{MERMAID_CDN}/mermaid.min.js"'
     ' onerror="window.__wemarkMermaidDone=true;"'
     ' onload="(function(){function _run(){try{'
     "mermaid.initialize({startOnLoad:false,theme:'default',securityLevel:'strict'});"
@@ -171,6 +174,19 @@ MERMAID_SCRIPT = (
     'catch(e){window.__wemarkMermaidDone=true;}}'
     "if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',_run);}else{_run();}})();\"></script>"
 )
+
+_VENDOR_DIR = Path(__file__).parent.parent / "assets" / "vendor"
+
+
+def _asset_url(relative: str, cdn_url: str) -> str:
+    """优先使用随程序分发的离线资源，缺失时回退 CDN。"""
+    path = _VENDOR_DIR / relative
+    try:
+        if path.exists():
+            return path.resolve().as_uri()
+    except OSError:
+        pass
+    return cdn_url
 
 
 def strip_max_width(css_text: str) -> str:
@@ -301,12 +317,21 @@ def _custom_css() -> str:
 
 
 def _render_extra_head(content: str) -> str:
-    """按正文内容注入公式 / 图表脚本。"""
+    """按正文内容注入公式 / 图表脚本（优先本地离线资源）。"""
     extra_head = ""
     if _has_mermaid(content):
-        extra_head += MERMAID_CSS + MERMAID_SCRIPT
+        script = MERMAID_SCRIPT.replace(
+            f"{MERMAID_CDN}/mermaid.min.js",
+            _asset_url("mermaid/mermaid.min.js", f"{MERMAID_CDN}/mermaid.min.js"))
+        extra_head += MERMAID_CSS + script
     if _has_math(content):
-        extra_head += KATEX_CSS + KATEX_SCRIPT
+        css = KATEX_CSS.replace(
+            f"{KATEX_CDN}/katex.min.css",
+            _asset_url("katex/katex.min.css", f"{KATEX_CDN}/katex.min.css"))
+        script = KATEX_SCRIPT.replace(
+            f"{KATEX_CDN}/katex.min.js",
+            _asset_url("katex/katex.min.js", f"{KATEX_CDN}/katex.min.js"))
+        extra_head += css + script
     return extra_head
 
 

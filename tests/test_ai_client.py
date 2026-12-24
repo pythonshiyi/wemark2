@@ -9,6 +9,7 @@ from core.ai_client import (
     normalize_base_url, alternate_base_url, request_headers,
     is_deepseek_base_url, map_deepseek_effort, _parse_usage,
     _convert_messages_for_responses,
+    StreamCancelToken, StreamCancelled, classify_ai_error, format_ai_error,
 )
 
 
@@ -794,6 +795,96 @@ class TestDeepSeekNativeSupport:
         c = self._client()
         assert c.is_deepseek is True
         assert c.supports_web_search is True
+
+
+class TestErrorClassificationAndCancellation:
+    def test_classify_common_errors(self):
+        cases = [
+            (_FakeAPIError("Invalid API key", 401), "auth"),
+            (_FakeAPIError("Insufficient Balance", 402), "insufficient_balance"),
+            (_FakeAPIError("Too Many Requests", 429), "rate_limit"),
+            (_FakeAPIError("maximum context length exceeded", 400), "context_too_long"),
+            (_FakeAPIError("Content Exists Risk", 400), "content_filter"),
+            (_FakeAPIError("Model Not Found: foo", 404), "model_not_found"),
+            (_FakeAPIError("Unsupported parameter: temperature", 400), "invalid_request"),
+            (_FakeAPIError("Service Unavailable", 503), "network"),
+        ]
+        for exc, code in cases:
+            info = classify_ai_error(exc)
+            assert info.code == code, (exc, info)
+            assert info.message
+        msg = format_ai_error(_FakeAPIError("Invalid API key", 401))
+        assert "API Key" in msg
+
+    def test_stream_cancel_token_closes_response(self):
+        closer_called = []
+        token = StreamCancelToken()
+        token.attach_closer(lambda: closer_called.append(True))
+        token.cancel()
+        assert token.is_cancelled() is True
+        assert closer_called == [True]
+        with pytest.raises(StreamCancelled):
+            token.raise_if_cancelled()
+
+    def test_cancelled_chat_stream_raises_and_closes(self):
+        c = AIClient({
+            "api_key": "sk-test",
+            "base_url": "https://api.example.com/v1",
+            "api_mode": "chat_completions",
+        })
+        c._client = MagicMock()
+        stream = _FakeStream([
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(
+                content="one", reasoning_content=None))]),
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(
+                content="two", reasoning_content=None))]),
+        ])
+        c._client.chat.completions.create.return_value = stream
+        token = StreamCancelToken()
+        gen = c.chat([{"role": "user", "content": "hi"}],
+                     stream=True, cancel_token=token)
+        first = next(gen)
+        assert first == {"delta_content": "one"}
+        token.cancel()
+        with pytest.raises(StreamCancelled):
+            next(gen)
+        assert stream.closed is True
+
+    def test_pre_cancelled_chat_raises_before_request(self):
+        c = AIClient({"api_key": "sk-test",
+                      "base_url": "https://api.example.com/v1"})
+        c._client = MagicMock()
+        token = StreamCancelToken()
+        token.cancel()
+        with pytest.raises(StreamCancelled):
+            c.chat([{"role": "user", "content": "hi"}], cancel_token=token)
+        assert c._client.responses.create.call_count == 0
+
+    def test_stream_yields_tool_event_info(self):
+        c = AIClient({
+            "api_key": "sk-test",
+            "base_url": "https://api.deepseek.com",
+            "api_mode": "chat_completions",
+        })
+        c._client = MagicMock()
+        event = SimpleNamespace(type="call_started", call=SimpleNamespace(
+            type="deepseek_web_search", kind="search",
+            action={"type": "search", "queries": ["q"]}))
+        chunks = [
+            SimpleNamespace(choices=[SimpleNamespace(
+                server_tool_event=event,
+                delta=SimpleNamespace(content=None, reasoning_content=None))]),
+            SimpleNamespace(choices=[SimpleNamespace(
+                server_tool_event=None,
+                delta=SimpleNamespace(content="答", reasoning_content=None))]),
+        ]
+        c._client.chat.completions.create.return_value = _FakeStream(chunks)
+        items = list(c.chat([{"role": "user", "content": "hi"}],
+                            stream=True, web_search=True))
+        tool_events = [i["_tool_event"] for i in items if "_tool_event" in i]
+        assert tool_events and tool_events[0]["type"] == "call_started"
+        assert tool_events[0]["kind"] == "search"
+        assert {"delta_content": "答"} in items
 
 
 class TestMultimodalAndFilesAPI:

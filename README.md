@@ -23,17 +23,18 @@
 - **完整格式工具栏**：加粗 / 斜体 / 删除线 / 行内代码 / H1-H3 标题 / 引用 / 有序·无序列表 / 链接 / 代码块 / 图片 / 表格 / 分隔线
 - **编辑增强**：括号自动配对、`/` 命令唤起代码片段、智能缩进（Tab/Shift+Tab）、复制行 / 上移 / 下移、行号开关、字体 / 行距 / 段距可调、拖拽图片直接插入
 - **专注模式与打字机模式**：聚焦当前段落（Ctrl+J）、打字机滚动（Ctrl+L）、全屏沉浸写作（F11）
-- **自动保存**：默认每 60 秒自动保存，意外关闭不丢稿
+- **自动保存**：默认每 60 秒自动保存，意外关闭不丢稿；崩溃后自动提示恢复未保存标签页；已保存文档保留最近 20 个本地历史版本并支持查看/恢复
+- **配置安全**：API Key 落盘自动使用 Windows DPAPI 加密（旧明文配置自动迁移），日志自动脱敏 API Key / Bearer Token
 - **查找替换**：支持正则、区分大小写、全词匹配（Ctrl+F，F3 / Shift+F3 上一个 / 下一个）
 
 #### 🤖 AI 辅助（默认对接 DeepSeek V4，支持任意 OpenAI 兼容端点）
 
 - **一键动作**：✍ 续写（Ctrl+Shift+W）/ ✨ 润色（Ctrl+Shift+P）/ 🌐 翻译（Ctrl+Shift+T）/ 📋 摘要（Ctrl+Shift+M）——选中文本即刻处理，结果可直接替换原文
-- **AI 对话面板**（Ctrl+Shift+A）：气泡式对话、思考过程展示（可折叠）、重新生成、停止生成
+- **AI 对话面板**（Ctrl+Shift+A）：气泡式对话、思考过程展示（可折叠）、重新生成、停止生成；请求状态实时显示（思考中 / 生成中 / 联网搜索 / 读取网页 / 已停止 / 失败），支持真正取消底层请求与错误分类提示
 - **文档上下文感知**：支持智能 / 仅选区 / 全文 / 关闭四种上下文范围，自动关联当前 Markdown 文档并限制上下文长度
 - **AI 技能库**：从内置 40+ 提示词与自定义提示词中按分类一键执行（公众号标题、开头钩子、排版优化、去 AI 味、精简压缩、事实核查、双语对照等）
 - **提示词管理**：内置提示词库，支持自定义预设与 🎭 角色设定（自定义人格 + 开场白）
-- **对话历史**：自动保存、搜索、重命名、删除，一键新建对话
+- **对话历史**：自动保存、搜索、重命名、删除，一键新建对话；支持渲染联网回答的参考来源引用
 - **可调参数**：temperature / top_p / 思考模式 / reasoning effort（low/high/max）/ max_tokens / 上下文轮数上限 / 上下文大小 / 请求超时
 - **多协议兼容**：自动优先 Responses API，失败时回退 Chat Completions，并可手动指定接口模式
 - **OpenAI 兼容自适应**：自动补全 `/v1` 路径、剥离误粘贴的完整端点、按服务报错自动降级不支持的参数（temperature / top_p / max_tokens / stream_options / reasoning）、兼容 reasoning_details 与多段 content、OpenCode / OpenRouter 专用请求头、Retry-After 退避重试
@@ -49,7 +50,8 @@
   - 知识/专业：极客 tech（靛蓝紫·技术博客/教程）、学术 academic（藏青衬线·论文/研究报告）、商务 business（藏蓝金·商业分析/职场）、课堂 course（明快蓝橙·课程/知识分享）
   - 生活/视觉：留白 minimal（黑白灰·设计/语录）、日落 sunset（珊瑚橙渐变·情感/旅行/摄影）、海风 ocean（清爽海蓝·科普/自然/健康）、紫雾 lavender（柔和紫调·心理/成长/美学）
   - 全部支持自定义 CSS
-- **导出中心**（Ctrl+Shift+E）：📄 导出 PDF / 🖼 导出 PNG 长图 / 📋 复制长图到剪贴板 / 📝 复制 HTML 源码；公众号富文本由工具栏主按钮或 Ctrl+Shift+C 一键复制。预览、公众号与导出统一走 `RenderPipeline`，PDF/长图由 QtWebEngine 渲染，保留模板样式、公式与 Mermaid 图表（QTextDocument 作为降级兜底）
+- **离线资源**：内置 KaTeX 与 Mermaid 本地资源，断网时公式与图表仍可预览/导出
+- **导出中心**（Ctrl+Shift+E）：📄 导出 PDF / 🖼 导出 PNG 长图 / 📋 复制长图到剪贴板 / 📝 复制 HTML 源码；公众号富文本由工具栏主按钮或 Ctrl+Shift+C 一键复制。预览、公众号与导出统一走 `RenderPipeline`，PDF/长图由 QtWebEngine 渲染，保留模板样式、公式与 Mermaid 图表（QTextDocument 作为降级兜底）；支持取消导出与超大画布内存保护
 - **数学公式**：支持 `$...$` LaTeX 行内与块级公式渲染
 
 #### 🧭 界面与个性化
@@ -102,7 +104,7 @@ pip install -r tests/requirements-test.txt
 pytest
 ```
 
-15 个测试模块覆盖：AI 客户端、渲染器、剪贴板、配置、会话管理、编辑器、大纲、模板选择、i18n、Markdown 高亮、主窗口设置联动与回归测试等（572 个用例，含 15 套模板的公众号/导出 golden 快照测试）。
+16 个测试模块覆盖：AI 客户端、渲染器、剪贴板、配置、会话管理、编辑器、大纲、模板选择、i18n、Markdown 高亮、崩溃恢复与版本历史、主窗口设置联动与回归测试等（599 个用例，含 15 套模板的公众号/导出 golden 快照测试）。
 
 ---
 
@@ -124,7 +126,10 @@ pytest
 
 **AI Assistant (defaults to DeepSeek V4, any OpenAI-compatible endpoint works)**
 - One-click actions on selected text: ✍ continue writing (Ctrl+Shift+W) / ✨ polish (Ctrl+Shift+P) / 🌐 translate (Ctrl+Shift+T) / 📋 summarize (Ctrl+Shift+M)
-- Chat panel (Ctrl+Shift+A) with bubble UI, collapsible reasoning display, regenerate & stop
+- Chat panel (Ctrl+Shift+A) with bubble UI, collapsible reasoning display, regenerate & stop, live request state (thinking / generating / web search / reading page / stopped / error), true request cancellation and classified error messages
+- Crash recovery for unsaved tabs plus local version history (latest 20 versions per saved file)
+- Built-in offline KaTeX / Mermaid assets, cancellable exports and oversized-canvas memory protection
+- Windows DPAPI encryption for the API key at rest (with automatic plaintext migration) and automatic secret redaction in logs
 - Document-aware context with Smart / Selection / Document / Off scopes and a configurable context limit
 - AI skills library: one-click execution of 40+ built-in and custom prompts by category (WeChat headlines, opening hooks, layout polish, de-AI rewrite, shortening, fact check, bilingual output, etc.)
 - Prompt presets, custom prompts, and 🎭 character roles (persona + greeting)
@@ -164,7 +169,7 @@ pip install -r tests/requirements-test.txt
 pytest
 ```
 
-15 test modules cover the AI client, renderer, clipboard, config, conversation manager, editor, outline, template selector, i18n, Markdown highlighting, main-window settings wiring, and regression cases (572 test cases, including golden snapshot tests for WeChat/export output of all 15 templates).
+16 test modules cover the AI client, renderer, clipboard, config, conversation manager, editor, outline, template selector, i18n, Markdown highlighting, crash recovery & version history, main-window settings wiring, and regression cases (599 test cases, including golden snapshot tests for WeChat/export output of all 15 templates).
 
 ---
 

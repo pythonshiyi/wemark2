@@ -562,6 +562,75 @@ class TestAIPanelFixes:
         panel._on_chunk("红色方块")
         panel._on_finished("红色方块")
 
+    def test_ai_state_machine_and_tool_event(self, qapp, monkeypatch):
+        import ui.ai_panel as ap_mod
+        from ui.ai_panel import AIPanel
+        monkeypatch.setattr(ap_mod, "AIStreamWorker", _FakeWorker)
+        monkeypatch.setattr(ap_mod.ai_client, "_client", object())
+        panel = AIPanel()
+        panel._input.setPlainText("查一下")
+        panel._send()
+        assert panel._ai_state == "thinking"
+        panel._on_reasoning_chunk("分析")
+        assert panel._ai_state == "thinking"
+        panel._on_tool_event({"type": "call_started",
+                              "name": "deepseek_web_search",
+                              "action": "search"})
+        assert panel._ai_state == "tool"
+        assert "搜索" in panel._ai_state_label.text()
+        panel._on_tool_event({"type": "call_completed"})
+        assert panel._ai_state == "tool"
+        panel._on_chunk("结果")
+        assert panel._ai_state == "streaming"
+        panel._on_finished("结果")
+        assert panel._ai_state == "idle"
+        assert panel._ai_state_label.isHidden() is True
+
+    def test_chat_bubble_renders_citations_and_blocks_unsafe(self, qapp):
+        from ui.ai_panel import ChatBubble
+        bubble = ChatBubble("", False)
+        bubble.set_text("回答正文")
+        bubble.set_citations([
+            {"type": "url_citation", "url_citation": {
+                "url": "https://example.com/a", "title": "来源 A"}},
+            {"type": "url_citation", "url": "https://example.com/b"},
+            {"type": "url_citation", "url": "javascript:alert(1)"},
+        ])
+        text = bubble.label.text()
+        assert "回答正文" in text
+        assert "参考来源" in text
+        assert "https://example.com/a" in text
+        assert "https://example.com/b" in text
+        assert "javascript:" not in text
+
+    def test_document_attachment_sends_file_block(
+            self, qapp, monkeypatch, tmp_path):
+        import ui.ai_panel as ap_mod
+        from ui.ai_panel import AIPanel
+        monkeypatch.setattr(ap_mod, "AIStreamWorker", _FakeWorker)
+        monkeypatch.setattr(ap_mod.ai_client, "_client", object())
+        doc = tmp_path / "report.pdf"
+        doc.write_bytes(b"%PDF-1.4")
+        panel = AIPanel()
+        panel._doc_attachments.append({
+            "path": str(doc), "name": "report.pdf", "status": "ready",
+            "file_id": "file-api-123", "error": "",
+            "purpose": "rich_layout_recognition",
+        })
+        panel._refresh_attach_bar()
+        assert panel._attach_bar.isHidden() is False
+        panel._input.setPlainText("总结这个文档")
+        panel._send()
+        assert panel._doc_attachments == []
+        sent = panel._worker.messages[-1]["content"]
+        assert sent[0]["type"] == "text"
+        assert sent[1] == {"type": "file", "file_id": "file-api-123"}
+        stored = panel._conversation_messages[-1]["content"]
+        assert stored[1]["type"] == "file"
+        assert stored[1]["file_id"] == "file-api-123"
+        panel._on_chunk("文档摘要")
+        panel._on_finished("文档摘要")
+
     def test_paste_image_from_clipboard(self, qapp):
         from PySide6.QtGui import QImage, QColor
         from PySide6.QtWidgets import QApplication
@@ -644,6 +713,8 @@ class TestTabAndSettingsFixes:
         dlg._ai_safety.setChecked(True)
         dlg._ai_image_detail.setCurrentIndex(
             dlg._ai_image_detail.findData("low"))
+        dlg._ai_doc_mode.setCurrentIndex(
+            dlg._ai_doc_mode.findData("text_recognition"))
         dlg._save()
         assert config_manager.get("editor.font_size") == 18
         assert config_manager.get("theme") == "dark"
@@ -655,6 +726,7 @@ class TestTabAndSettingsFixes:
         assert config_manager.get("ai.deepseek_auto_title") is False
         assert config_manager.get("ai.deepseek_safety_check") == "high"
         assert config_manager.get("ai.image_detail") == "low"
+        assert config_manager.get("ai.document_parse_mode") == "text_recognition"
 
     def test_test_connection_uses_configured_api_mode(self, qapp, monkeypatch):
         from PySide6.QtWidgets import QMessageBox
@@ -727,6 +799,44 @@ class TestExportFallback:
         pix = QPixmap(str(png))
         assert not pix.isNull()
         assert pix.width() >= 1000 and pix.height() > 100
+
+    def test_export_fallback_supports_large_doc(self, qapp, tmp_path):
+        from ui.export_dialog import ExportDialog
+        dlg = ExportDialog(None, "# T\n\nhello", "jade")
+        pdf = tmp_path / "ok.pdf"
+        dlg._export_pdf_fallback(str(pdf))
+        assert pdf.exists()
+        png = tmp_path / "ok.png"
+        dlg._export_image_fallback(str(png))
+        assert png.exists()
+
+    def test_cancel_token_and_canvas_guard(self, qapp, tmp_path):
+        from ui import web_export
+        token = web_export.CancelToken()
+        token.cancel()
+        assert token.is_cancelled() is True
+        with pytest.raises(web_export.ExportCancelled):
+            token.raise_if_cancelled()
+        with pytest.raises(web_export.WebExportError):
+            web_export._check_canvas_size(20000, 20000)
+        with pytest.raises(web_export.ExportCancelled):
+            web_export.export_pdf("<html></html>", str(tmp_path / "x.pdf"),
+                                  cancel_token=token)
+
+    def test_export_dialog_cancel_button_state(self, qapp):
+        from ui.export_dialog import ExportDialog
+        from ui import web_export
+        dlg = ExportDialog(None, "# T\n\nhi", "default")
+        assert hasattr(dlg, "_cancel_btn")
+        dlg._set_busy(True)
+        assert dlg._cancel_btn.isHidden() is False
+        assert dlg._exporting is True
+        dlg._cancel_token = web_export.CancelToken()
+        dlg._cancel_export()
+        assert dlg._cancel_token.is_cancelled() is True
+        dlg._set_busy(False)
+        assert dlg._cancel_btn.isHidden() is True
+        assert dlg._exporting is False
 
     def test_web_export_layout_and_base_url(self, qapp, tmp_path):
         from ui import web_export

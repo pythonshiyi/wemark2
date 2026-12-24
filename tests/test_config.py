@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from core.config import ConfigManager, _deep_merge, DEFAULT_CONFIG
+from core import secret_store
 
 
 class TestDeepMerge:
@@ -151,3 +152,38 @@ class TestConfigManagerEdgeCases:
         cm.set("plugins.my_plugin.enabled", True)
         assert cm.get("plugins.my_plugin.enabled") is True
         assert cm.get("plugins.my_plugin") == {"enabled": True}
+
+
+class TestSecretStorage:
+    def test_protect_unprotect_roundtrip(self):
+        secret = "sk-test-secret-value-123456"
+        protected = secret_store.protect(secret)
+        assert protected != secret
+        assert secret_store.is_protected(protected)
+        assert secret_store.unprotect(protected) == secret
+        assert secret_store.protect(protected) == protected
+
+    def test_config_saves_api_key_protected_and_loads_plaintext(self, isolated_home):
+        cm = ConfigManager()
+        cm.set("ai.api_key", "sk-super-secret-123")
+        config_path = Path.home() / ".wemark2" / "config.json"
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+        stored = data["ai"]["api_key"]
+        assert stored != "sk-super-secret-123"
+        assert secret_store.is_protected(stored)
+        assert "sk-super-secret" not in config_path.read_text(encoding="utf-8")
+        cm2 = ConfigManager()
+        assert cm2.get("ai.api_key") == "sk-super-secret-123"
+
+    def test_plaintext_config_migrated_on_load(self, isolated_home):
+        config_path = Path.home() / ".wemark2" / "config.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps(
+            {"ai": {"api_key": "sk-plaintext-migrate"}}), encoding="utf-8")
+        cm = ConfigManager()
+        assert cm.get("ai.api_key") == "sk-plaintext-migrate"
+        raw = config_path.read_text(encoding="utf-8")
+        assert "sk-plaintext-migrate" not in raw
+        data = json.loads(raw)
+        assert secret_store.is_protected(data["ai"]["api_key"])
+        assert ConfigManager().get("ai.api_key") == "sk-plaintext-migrate"

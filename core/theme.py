@@ -372,6 +372,10 @@ QListWidget#HistoryList::item { padding: 10px 11px; border-bottom: 1px solid $bo
 QListWidget#HistoryList::item:hover { background-color: $surface_hover; }
 QListWidget#HistoryList::item:selected { background-color: $accent_soft; color: $accent_text; }
 QListWidget#PromptList { border: 1px solid $border; border-radius: 9px; background-color: $surface_alt; color: $text; font-size: 12px; padding: 4px; }
+QListWidget#VersionList { border: 1px solid $border; border-radius: 9px; background-color: $surface_alt; color: $text; font-size: 12px; padding: 4px; }
+QListWidget#VersionList::item { padding: 8px 10px; border-radius: 6px; margin: 1px 0; }
+QListWidget#VersionList::item:hover { background-color: $surface_hover; }
+QListWidget#VersionList::item:selected { background-color: $accent_soft; color: $accent_text; }
 QListWidget#PromptList::item { padding: 8px 10px; border-radius: 6px; margin: 1px 0; }
 QListWidget#PromptList::item:hover { background-color: $surface_hover; }
 QListWidget#PromptList::item:selected { background-color: $accent_soft; color: $accent_text; }
@@ -389,6 +393,9 @@ QComboBox#ContextScopeCombo {
 }
 QComboBox#ContextScopeCombo::drop-down { width: 20px; }
 QLabel#ContextLabel { color: $text_muted; font-size: 10px; padding: 0 2px; background: transparent; border: none; }
+QLabel#AiStateLabel { color: $accent_text; font-size: 10px; padding: 0 4px; }
+QLabel#AiStateLabel[state="error"] { color: $danger; }
+QLabel#AiStateLabel[state="stopped"] { color: $text_faint; }
 QLabel#TokenSummaryLabel {
     color: $text_faint; font-size: 10px; padding: 3px 12px;
     background-color: $surface_alt; border-top: 1px solid $border;

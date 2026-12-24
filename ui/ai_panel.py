@@ -1,4 +1,5 @@
 import base64
+import html
 import mimetypes
 import os
 import re
@@ -77,6 +78,15 @@ def _convert_content_for_api(content):
                     "type": "text",
                     "text": tr("ai_image_lost", name=os.path.basename(path)),
                 })
+        elif typ == "file":
+            block = {"type": "file"}
+            if part.get("file_id"):
+                block["file_id"] = part["file_id"]
+            if part.get("file_data"):
+                block["file_data"] = part["file_data"]
+                if part.get("filename"):
+                    block["filename"] = part["filename"]
+            blocks.append(block)
         elif typ == "text":
             blocks.append({"type": "text", "text": str(part.get("text", ""))})
         else:
@@ -89,24 +99,35 @@ def _content_display_text(content) -> str:
         return str(content or "")
     texts = []
     image_count = 0
+    doc_count = 0
     for part in content:
         if not isinstance(part, dict):
             continue
         typ = part.get("type")
         if typ == "text":
             texts.append(str(part.get("text", "")))
-        elif typ in ("local_image", "image_url", "file"):
+        elif typ in ("local_image", "image_url"):
             image_count += 1
+        elif typ == "file":
+            doc_count += 1
     text = "\n".join(t for t in texts if t)
+    notes = []
     if image_count:
-        note = f"🖼 {tr('ai_image_count', count=image_count)}"
-        text = f"{text}\n\n{note}" if text else note
+        notes.append(f"🖼 {tr('ai_image_count', count=image_count)}")
+    if doc_count:
+        notes.append(f"📄 {tr('ai_doc_count', count=doc_count)}")
+    if notes:
+        note_text = "\n".join(notes)
+        text = f"{text}\n\n{note_text}" if text else note_text
     return text
 
 from core.i18n import tr
 from core.config import config_manager
 from core.theme import colors as _theme_colors
-from core.ai_client import ai_client
+from core.ai_client import (
+    ai_client, classify_ai_error, format_ai_error,
+    StreamCancelToken, StreamCancelled,
+)
 from core import conversation_manager as cm
 from core.prompt_manager import prompt_manager, Prompt
 
@@ -127,6 +148,7 @@ class ChatBubble(QFrame):
         self._conversation_index = -1
         self._is_action = False
         self._action_type = ""
+        self._citations: list = []
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 2)
@@ -225,7 +247,48 @@ class ChatBubble(QFrame):
         if not self._pending_display:
             return
         self.label.setTextFormat(Qt.RichText)
-        self.label.setText(self._render_markdown(self._pending_display))
+        body = self._render_markdown(self._pending_display)
+        self.label.setText(body + self._citations_html())
+
+    def set_citations(self, annotations: list):
+        self._citations = self._extract_citations(annotations)
+        if self._pending_display:
+            self._apply_display()
+
+    @staticmethod
+    def _extract_citations(annotations) -> list:
+        result = []
+        seen = set()
+        for ann in annotations or []:
+            if not isinstance(ann, dict):
+                continue
+            data = ann.get("url_citation") if isinstance(ann.get("url_citation"), dict) else ann
+            url = data.get("url") or data.get("link")
+            if not isinstance(url, str) or not re.match(r"^https?://", url, re.I):
+                continue
+            if url in seen:
+                continue
+            seen.add(url)
+            title = data.get("title") or url
+            result.append((str(title), url))
+        return result
+
+    def _citations_html(self) -> str:
+        if not self._citations:
+            return ""
+        pal = _theme_colors(config_manager.get("theme", "light"))
+        items = []
+        for title, url in self._citations:
+            items.append(
+                f'<a href="{html.escape(url, quote=True)}" '
+                f'style="color:{pal["accent_text"]};text-decoration:none;">'
+                f'{html.escape(title)}</a>')
+        sources = " · ".join(items)
+        return (
+            f'<div style="margin-top:10px;padding-top:8px;'
+            f'border-top:1px solid {pal["border"]};font-size:11px;'
+            f'color:{pal["text_muted"]};">{html.escape(tr("ai_citations_label"))}{sources}</div>'
+        )
 
     @staticmethod
     def _render_markdown(text: str) -> str:
@@ -447,6 +510,7 @@ class AIStreamWorker(QThread):
     usage_received = Signal(int, int)
     usage_detail = Signal(object)
     meta_received = Signal(object)
+    tool_event = Signal(object)
     finished = Signal(str)
     error_occurred = Signal(str)
 
@@ -454,16 +518,18 @@ class AIStreamWorker(QThread):
         super().__init__(parent)
         self._messages = messages
         self._stopped = threading.Event()
+        self.cancel_token = StreamCancelToken()
         self.session_id = None
         self.web_search = False
         self.enable_title = False
 
     def stop(self):
         self._stopped.set()
+        self.cancel_token.cancel()
 
     def run(self):
         try:
-            kwargs = {"stream": True}
+            kwargs = {"stream": True, "cancel_token": self.cancel_token}
             if self.session_id:
                 kwargs["session_id"] = self.session_id
             if self.web_search:
@@ -490,6 +556,9 @@ class AIStreamWorker(QThread):
                     if "_meta" in item:
                         self.meta_received.emit(item["_meta"])
                         continue
+                    if "_tool_event" in item:
+                        self.tool_event.emit(item["_tool_event"])
+                        continue
                     rc = item.get("delta_reasoning", "")
                     dc = item.get("delta_content", "")
                     if rc:
@@ -501,10 +570,32 @@ class AIStreamWorker(QThread):
                     s = str(item)
                     self.chunk_received.emit(s)
                     full += s
-            if not self._stopped.is_set():
+            if not self._stopped.is_set() and not self.cancel_token.is_cancelled():
                 self.finished.emit(full)
+        except StreamCancelled:
+            return
         except Exception as e:
-            self.error_occurred.emit(str(e))
+            if self._stopped.is_set() or self.cancel_token.is_cancelled():
+                return
+            self.error_occurred.emit(format_ai_error(e))
+
+
+class DocumentUploadWorker(QThread):
+    done_upload = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, path: str, purpose: str, parent=None):
+        super().__init__(parent)
+        self._path = path
+        self._purpose = purpose
+
+    def run(self):
+        try:
+            fid = ai_client.upload_file(self._path, purpose=self._purpose)
+            self.done_upload.emit(str(fid))
+        except Exception as e:
+            if not self.isInterruptionRequested():
+                self.failed.emit(format_ai_error(e))
 
 
 class AIPanel(QWidget):
@@ -536,6 +627,9 @@ class AIPanel(QWidget):
         self._pending_meta = None
         self._current_conv_title = ""
         self._attachments: list = []
+        self._doc_attachments: list = []
+        self._doc_upload_threads: list = []
+        self._ai_state = "idle"
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1207,6 +1301,11 @@ class AIPanel(QWidget):
         self._context_label.setObjectName("ContextLabel")
         self._context_label.setTextInteractionFlags(Qt.NoTextInteraction)
         layout.addWidget(self._context_label, 1)
+
+        self._ai_state_label = QLabel("")
+        self._ai_state_label.setObjectName("AiStateLabel")
+        self._ai_state_label.setVisible(False)
+        layout.addWidget(self._ai_state_label)
         parent.addWidget(bar)
         self._update_context_preview()
 
@@ -1339,11 +1438,19 @@ class AIPanel(QWidget):
 
         self._attach_btn = QPushButton(f"📎 {tr('ai_attach_image')}")
         self._attach_btn.setToolTip(tr("ai_attach_tip"))
-        self._attach_btn.setFixedSize(62, 26)
+        self._attach_btn.setFixedSize(62, 24)
         self._attach_btn.setProperty("role", "outline")
         self._attach_btn.setCursor(Qt.PointingHandCursor)
         self._attach_btn.clicked.connect(self._choose_images)
         bl.addWidget(self._attach_btn)
+
+        self._doc_btn = QPushButton(f"📄 {tr('ai_attach_document')}")
+        self._doc_btn.setToolTip(tr("ai_attach_document_tip"))
+        self._doc_btn.setFixedSize(62, 24)
+        self._doc_btn.setProperty("role", "outline")
+        self._doc_btn.setCursor(Qt.PointingHandCursor)
+        self._doc_btn.clicked.connect(self._choose_documents)
+        bl.addWidget(self._doc_btn)
 
         self._send_btn = QPushButton(tr("ai_send"))
         self._send_btn.setToolTip(tr("ai_tip_send"))
@@ -1373,11 +1480,104 @@ class AIPanel(QWidget):
         outer.addLayout(il)
         parent.addWidget(input_frame)
 
-    # ── 多模态图片附件 ──
+    # ── 多模态附件（图片 + 文档）──
+
+    _DOC_EXTS = {".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx",
+                 ".txt", ".md", ".csv", ".json", ".epub", ".mobi"}
+    _DOC_MAX_BYTES = 100 * 1024 * 1024
 
     def _image_detail(self) -> str:
         detail = str(config_manager.get("ai.image_detail", "auto") or "auto").lower()
         return detail if detail in ("auto", "low", "high", "original") else "auto"
+
+    def _doc_parse_mode(self) -> str:
+        mode = str(config_manager.get("ai.document_parse_mode",
+                                      "rich_layout_recognition") or "")
+        return "text_recognition" if mode == "text_recognition" else "rich_layout_recognition"
+
+    def _validate_document(self, path: str) -> str:
+        if not path or not os.path.isfile(path):
+            return tr("ai_attach_missing", name=os.path.basename(path or ""))
+        ext = Path(path).suffix.lower()
+        if ext not in self._DOC_EXTS:
+            return tr("ai_attach_unsupported_doc", name=os.path.basename(path))
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            return tr("ai_attach_missing", name=os.path.basename(path))
+        limit = self._DOC_MAX_BYTES if ext in (".pdf", ".doc", ".docx", ".ppt", ".pptx") \
+            else 32 * 1024 * 1024
+        if size > limit:
+            return tr("ai_attach_doc_too_large", name=os.path.basename(path))
+        return ""
+
+    def _choose_documents(self):
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, tr("ai_attach_document"), "",
+            "Documents (*.pdf *.doc *.docx *.ppt *.pptx *.xls *.xlsx "
+            "*.txt *.md *.csv *.json *.epub *.mobi);;All Files (*)")
+        if not paths:
+            return
+        if not ai_client.available:
+            QMessageBox.warning(self, tr("ai_not_configured_title"),
+                                tr("ai_not_configured_msg"))
+            return
+        errors = []
+        purpose_mode_rich = self._doc_parse_mode() == "rich_layout_recognition"
+        for path in paths:
+            if len(self._doc_attachments) >= 5:
+                break
+            err = self._validate_document(path)
+            if err:
+                errors.append(err)
+                continue
+            ext = Path(path).suffix.lower()
+            if ext in (".xls", ".xlsx", ".txt", ".md", ".csv", ".json",
+                       ".epub", ".mobi"):
+                purpose = "user_data"
+            else:
+                purpose = ("rich_layout_recognition" if purpose_mode_rich
+                           else "text_recognition")
+            att = {"path": path, "name": os.path.basename(path),
+                   "status": "uploading", "file_id": "", "error": "",
+                   "purpose": purpose}
+            self._doc_attachments.append(att)
+            self._refresh_attach_bar()
+
+            th = DocumentUploadWorker(path, purpose, self)
+            self._doc_upload_threads.append(th)
+            th.done_upload.connect(
+                lambda fid, a=att: self._on_doc_uploaded(a, fid))
+            th.failed.connect(
+                lambda err, a=att: self._on_doc_upload_failed(a, err))
+            th.finished.connect(lambda t=th: self._release_doc_upload(t))
+            th.start()
+        if errors:
+            QMessageBox.warning(self, tr("ai_attach_document"), "\n".join(errors))
+
+    def _on_doc_uploaded(self, att: dict, file_id: str):
+        att["status"] = "ready"
+        att["file_id"] = file_id
+        self._refresh_attach_bar()
+
+    def _on_doc_upload_failed(self, att: dict, err: str):
+        att["status"] = "error"
+        att["error"] = err
+        self._refresh_attach_bar()
+
+    def _release_doc_upload(self, thread):
+        if thread in self._doc_upload_threads:
+            self._doc_upload_threads.remove(thread)
+        thread.deleteLater()
+
+    def _remove_document_attachment(self, index: int):
+        if 0 <= index < len(self._doc_attachments):
+            self._doc_attachments.pop(index)
+            self._refresh_attach_bar()
+
+    def _clear_document_attachments(self):
+        self._doc_attachments = []
+        self._refresh_attach_bar()
 
     def _validate_attachment(self, path: str) -> str:
         if not path or not os.path.isfile(path):
@@ -1466,8 +1666,39 @@ class AIPanel(QWidget):
                 lambda checked=False, i=idx: self._remove_attachment(i))
             hl.addWidget(rm)
             self._attach_layout.addWidget(chip)
+        for idx, att in enumerate(self._doc_attachments):
+            chip = QFrame()
+            chip.setObjectName("AttachmentChip")
+            hl = QHBoxLayout(chip)
+            hl.setContentsMargins(4, 4, 6, 4)
+            hl.setSpacing(4)
+            icon = QLabel("📄")
+            icon.setFixedSize(22, 32)
+            icon.setAlignment(Qt.AlignCenter)
+            hl.addWidget(icon)
+            suffix = ""
+            if att.get("status") == "uploading":
+                suffix = "…"
+            elif att.get("status") == "error":
+                suffix = " !"
+            name = QLabel(att["name"] + suffix)
+            tip = att.get("path", "")
+            if att.get("error"):
+                tip += "\n" + str(att["error"])
+            name.setToolTip(tip)
+            name.setMaximumWidth(100)
+            hl.addWidget(name)
+            rm = QPushButton("×")
+            rm.setProperty("role", "ghost")
+            rm.setFixedSize(18, 18)
+            rm.setCursor(Qt.PointingHandCursor)
+            rm.clicked.connect(
+                lambda checked=False, i=idx: self._remove_document_attachment(i))
+            hl.addWidget(rm)
+            self._attach_layout.addWidget(chip)
         self._attach_layout.addStretch(1)
-        self._attach_bar.setVisible(bool(self._attachments))
+        self._attach_bar.setVisible(
+            bool(self._attachments) or bool(self._doc_attachments))
 
     def _paste_image_from_clipboard(self) -> bool:
         clip = QApplication.clipboard()
@@ -1654,8 +1885,12 @@ class AIPanel(QWidget):
         for idx, m in enumerate(messages):
             if m["role"] == "system":
                 continue
-            self._add_bubble(self._message_display_text(m),
-                             m["role"] == "user", conversation_index=idx)
+            bubble = self._add_bubble(self._message_display_text(m),
+                                      m["role"] == "user", conversation_index=idx)
+            if m.get("annotations") and bubble is not None:
+                bubble.set_citations(m.get("annotations"))
+            if m.get("reasoning_content") and bubble is not None and m["role"] != "user":
+                bubble.set_reasoning(str(m.get("reasoning_content") or ""))
         if self._msg_layout.count() > 1:
             self._welcome.setVisible(False)
         self._scroll_bottom()
@@ -1762,6 +1997,7 @@ class AIPanel(QWidget):
         self._pending_reasoning = ""
         self._pending_meta = None
         self.action_started.emit(label)
+        self._set_ai_state("thinking")
         self._worker = self._create_worker(messages)
         self._connect_worker(self._worker, self._on_action_finished,
                              self._on_action_error)
@@ -1841,6 +2077,7 @@ class AIPanel(QWidget):
         self._stop_btn.setVisible(False)
         self._input.setEnabled(True)
         self._clear_btn.setEnabled(True)
+        self._set_ai_state("idle")
         meta = self._pending_meta if isinstance(self._pending_meta, dict) else {}
         if self._pending_bubble:
             if self._pending_content:
@@ -1848,6 +2085,8 @@ class AIPanel(QWidget):
                 label = (getattr(self._pending_bubble, '_action_result_label', '')
                          or "AI 结果")
                 self._pending_bubble.set_text(f"**[{label}]**\n\n{text}")
+                if meta.get("annotations"):
+                    self._pending_bubble.set_citations(meta.get("annotations"))
                 idx = len(self._conversation_messages)
                 self._pending_bubble._conversation_index = idx
                 assistant_msg = {
@@ -1870,6 +2109,7 @@ class AIPanel(QWidget):
         self._stop_btn.setVisible(False)
         self._input.setEnabled(True)
         self._clear_btn.setEnabled(True)
+        self._set_ai_state("error")
         if self._pending_bubble:
             self._pending_bubble.set_text(f"**{tr('error_title')}:** {err}")
         self._pending_bubble = None
@@ -1917,6 +2157,7 @@ class AIPanel(QWidget):
         self._send_btn.setVisible(False)
         self._stop_btn.setVisible(True)
         self._input.setEnabled(False)
+        self._set_ai_state("thinking")
 
         self._worker = self._create_worker(api_messages)
         self._connect_worker(self._worker, self._on_finished, self._on_error)
@@ -1961,6 +2202,9 @@ class AIPanel(QWidget):
         self._pending_is_regenerate = False
         self._pending_regen_idx = -1
         self._token_summary_label.setVisible(False)
+        self._clear_attachments()
+        self._clear_document_attachments()
+        self._set_ai_state("idle")
 
     def _confirm_clear(self) -> bool:
         if self._conversation_messages and len(self._conversation_messages) > 1:
@@ -1989,8 +2233,23 @@ class AIPanel(QWidget):
     def _send(self):
         text = self._input.toPlainText().strip()
         has_images = bool(self._attachments)
-        if (not text and not has_images) or (self._worker and self._worker.isRunning()):
+        has_docs = bool(self._doc_attachments)
+        if ((not text and not has_images and not has_docs)
+                or (self._worker and self._worker.isRunning())):
             return
+        if has_docs:
+            if any(d.get("status") == "uploading" for d in self._doc_attachments):
+                QMessageBox.information(self, tr("ai_attach_document"),
+                                        tr("ai_doc_uploading_wait"))
+                return
+            failed = [f"{d.get('name')}: {d.get('error')}"
+                      for d in self._doc_attachments
+                      if d.get("status") != "ready" or not d.get("file_id")]
+            if failed:
+                QMessageBox.warning(self, tr("ai_attach_document"),
+                                    tr("ai_doc_upload_failed_msg").format(
+                                        errors="\n".join(failed)))
+                return
         self._welcome.setVisible(False)
         self._input.clear()
 
@@ -2002,7 +2261,7 @@ class AIPanel(QWidget):
 
         text_for_user = text or tr("ai_image_default_prompt")
         context_text = self._build_context_message(text_for_user)
-        if has_images:
+        if has_images or has_docs:
             detail = self._image_detail()
             user_content = [{"type": "text", "text": context_text}]
             for att in self._attachments:
@@ -2011,8 +2270,14 @@ class AIPanel(QWidget):
                     "path": att["path"],
                     "detail": detail,
                 })
-            display_text = self._content_display_text_for(text_for_user,
-                                                          len(self._attachments))
+            for doc in self._doc_attachments:
+                user_content.append({
+                    "type": "file",
+                    "file_id": doc["file_id"],
+                    "name": doc.get("name", ""),
+                })
+            display_text = self._content_display_text_for(
+                text_for_user, len(self._attachments), len(self._doc_attachments))
         else:
             user_content = context_text
             display_text = text_for_user
@@ -2020,6 +2285,7 @@ class AIPanel(QWidget):
         self._update_context_preview()
         self._conversation_messages.append({"role": "user", "content": user_content})
         self._clear_attachments()
+        self._clear_document_attachments()
         self._truncate_history()
 
         api_messages = self._api_messages()
@@ -2050,18 +2316,25 @@ class AIPanel(QWidget):
         self._stop_btn.setVisible(True)
         self._input.setEnabled(False)
         self._clear_btn.setEnabled(False)
+        self._set_ai_state("thinking")
 
         self._worker = self._create_worker(api_messages, enable_title=enable_title)
         self._connect_worker(self._worker, self._on_finished, self._on_error)
         self._worker.start()
 
     @staticmethod
-    def _content_display_text_for(text: str, image_count: int) -> str:
+    def _content_display_text_for(text: str, image_count: int,
+                                  doc_count: int = 0) -> str:
         text = text or ""
-        if not image_count:
+        notes = []
+        if image_count:
+            notes.append(f"🖼 {tr('ai_image_count', count=image_count)}")
+        if doc_count:
+            notes.append(f"📄 {tr('ai_doc_count', count=doc_count)}")
+        if not notes:
             return text
-        note = f"🖼 {tr('ai_image_count', count=image_count)}"
-        return f"{text}\n\n{note}" if text else note
+        note_text = "\n".join(notes)
+        return f"{text}\n\n{note_text}" if text else note_text
 
     def _create_worker(self, messages: list, enable_title: bool = False):
         worker = AIStreamWorker(messages)
@@ -2075,6 +2348,29 @@ class AIPanel(QWidget):
         worker.enable_title = bool(enable_title)
         return worker
 
+    def _set_ai_state(self, state: str):
+        self._ai_state = state
+        texts = {
+            "thinking": tr("ai_state_thinking"),
+            "streaming": tr("ai_state_streaming"),
+            "tool": tr("ai_state_tool"),
+            "uploading": tr("ai_state_uploading"),
+            "stopped": tr("ai_state_stopped"),
+            "error": tr("ai_state_error"),
+        }
+        label = getattr(self, "_ai_state_label", None)
+        if label is None:
+            return
+        text = texts.get(state, "")
+        label.setText(text)
+        label.setProperty("state", state)
+        try:
+            label.style().unpolish(label)
+            label.style().polish(label)
+        except Exception:
+            pass
+        label.setVisible(bool(text))
+
     def _connect_worker(self, worker, finished_slot, error_slot):
         worker.chunk_received.connect(self._on_chunk)
         worker.reasoning_chunk.connect(self._on_reasoning_chunk)
@@ -2085,6 +2381,9 @@ class AIPanel(QWidget):
         meta_sig = getattr(worker, "meta_received", None)
         if meta_sig is not None:
             meta_sig.connect(self._on_meta)
+        tool_sig = getattr(worker, "tool_event", None)
+        if tool_sig is not None:
+            tool_sig.connect(self._on_tool_event)
         worker.finished.connect(finished_slot)
         worker.error_occurred.connect(error_slot)
 
@@ -2092,12 +2391,36 @@ class AIPanel(QWidget):
         self._pending_content += text
         if self._pending_bubble:
             self._pending_bubble.set_text(self._pending_content)
+        if self._ai_state in ("thinking", "tool"):
+            self._set_ai_state("streaming")
         self._scroll_bottom()
 
     def _on_reasoning_chunk(self, text: str):
         self._pending_reasoning += text
         if self._pending_bubble:
             self._pending_bubble.append_reasoning(text)
+        if self._ai_state not in ("streaming", "tool"):
+            self._set_ai_state("thinking")
+
+    def _on_tool_event(self, event):
+        if not isinstance(event, dict):
+            return
+        etype = str(event.get("type", ""))
+        if etype == "call_started":
+            action = str(event.get("action", "") or "")
+            name = str(event.get("name", "") or "")
+            if action in ("read_link", "open_page", "find_in_page") \
+                    or name == "deepseek_read_url":
+                self._set_ai_state("tool")
+                self._ai_state_label.setText(tr("ai_state_reading_url"))
+            else:
+                self._set_ai_state("tool")
+                self._ai_state_label.setText(tr("ai_state_searching"))
+        elif etype == "call_completed":
+            self._set_ai_state("tool")
+            self._ai_state_label.setText(tr("ai_state_tool_done"))
+        elif etype == "step_reasoning_done":
+            self._set_ai_state("thinking")
 
     def _on_usage(self, prompt_tokens: int, completion_tokens: int):
         if self._pending_bubble:
@@ -2151,13 +2474,16 @@ class AIPanel(QWidget):
         self._input.setEnabled(True)
         self._input.setFocus()
         self._clear_btn.setEnabled(True)
+        meta = self._pending_meta if isinstance(self._pending_meta, dict) else {}
         if self._pending_bubble:
             if self._pending_content:
                 self._pending_bubble.set_text(self._pending_content)
             if self._pending_reasoning:
                 self._pending_bubble.set_reasoning(self._pending_reasoning)
+            if meta.get("annotations"):
+                self._pending_bubble.set_citations(meta.get("annotations"))
             self._pending_bubble.show_actions()
-        meta = self._pending_meta if isinstance(self._pending_meta, dict) else {}
+        self._set_ai_state("idle")
         title = meta.get("title", "")
         if full:
             assistant_msg = {"role": "assistant", "content": full}
@@ -2188,6 +2514,7 @@ class AIPanel(QWidget):
         self._stop_btn.setVisible(False)
         self._input.setEnabled(True)
         self._clear_btn.setEnabled(True)
+        self._set_ai_state("error")
         if self._pending_bubble:
             self._pending_bubble.set_text(f"**{tr('error_title')}:** {err}")
             self._pending_bubble.show_actions()
@@ -2302,7 +2629,7 @@ class AIPanel(QWidget):
         if self._worker and self._worker.isRunning():
             self._worker.stop()
             self._worker.quit()
-            if not self._worker.wait(200):
+            if not self._worker.wait(800):
                 signals = [
                     self._worker.chunk_received,
                     self._worker.reasoning_chunk,
@@ -2310,7 +2637,7 @@ class AIPanel(QWidget):
                     self._worker.finished,
                     self._worker.error_occurred,
                 ]
-                for attr in ("usage_detail", "meta_received"):
+                for attr in ("usage_detail", "meta_received", "tool_event"):
                     sig = getattr(self._worker, attr, None)
                     if sig is not None:
                         signals.append(sig)
@@ -2325,6 +2652,7 @@ class AIPanel(QWidget):
         self._input.setEnabled(True)
         self._input.setFocus()
         self._clear_btn.setEnabled(True)
+        self._set_ai_state("stopped")
         if self._pending_bubble:
             if self._pending_content:
                 self._pending_bubble.set_text(self._pending_content + f"\n\n*{tr('ai_stopped')}*")
@@ -2349,6 +2677,16 @@ class AIPanel(QWidget):
 
     def stop(self):
         self._stop_generation()
+        for worker in list(self._retired_workers):
+            try:
+                worker.wait(1000)
+            except Exception:
+                pass
+        for th in list(self._doc_upload_threads):
+            try:
+                th.wait(1000)
+            except Exception:
+                pass
 
     def _add_bubble(self, text: str, is_user: bool, conversation_index: int = -1):
         bubble = ChatBubble(text, is_user)
@@ -2361,3 +2699,4 @@ class AIPanel(QWidget):
             bubble.regenerate_clicked.connect(self._regenerate)
         self._msg_layout.insertWidget(self._msg_layout.count() - 1, bubble)
         self._scroll_bottom()
+        return bubble

@@ -5,14 +5,15 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QToolBar, QFrame,
-    QStatusBar, QPushButton, QLabel,
+    QStatusBar, QPushButton, QLabel, QDialog,
     QFileDialog, QMessageBox, QApplication, QProgressBar,
     QDockWidget, QSizePolicy,
 )
-from PySide6.QtGui import QAction, QIcon, QShortcut, QKeySequence
+from PySide6.QtGui import QAction, QIcon, QShortcut, QKeySequence, QTextCursor
 
 from core.i18n import tr
 from core.pipeline import RenderPipeline
+from core import recovery, versions
 from core.clipboard import copy_rich_text
 from core.config import config_manager
 from core.logger import get_logger
@@ -28,6 +29,7 @@ from ui.outline_panel import OutlinePanel
 from ui.template_selector import TemplateSelector
 from ui.settings_dialog import SettingsDialog
 from ui.export_dialog import ExportDialog
+from ui.version_dialog import VersionHistoryDialog
 
 
 class MainWindow(QMainWindow):
@@ -42,6 +44,10 @@ class MainWindow(QMainWindow):
         self._preview_timer.setSingleShot(True)
         self._preview_timer.setInterval(200)
         self._preview_timer.timeout.connect(self._render_preview)
+        self._recovery_timer = QTimer(self)
+        self._recovery_timer.setSingleShot(True)
+        self._recovery_timer.setInterval(1500)
+        self._recovery_timer.timeout.connect(self._save_recovery_snapshot)
         self._preview_worker = None
         self._preview_pending = False
         self._preview_gen = 0
@@ -68,6 +74,7 @@ class MainWindow(QMainWindow):
         self._sync_menu_toggles()
         self._update_counts()
         self.setWindowTitle(self._base_title)
+        self._maybe_restore_recovery()
 
     def _init_ui(self):
         central = QWidget()
@@ -350,6 +357,8 @@ class MainWindow(QMainWindow):
             a = QAction(tr(name), self, shortcut=shortcut, triggered=slot)
             file_menu.addAction(a)
         file_menu.addSeparator()
+        file_menu.addAction(QAction(tr("version_history"), self, triggered=self._show_version_history))
+        file_menu.addSeparator()
         file_menu.addAction(QAction(tr("exit_app"), self, shortcut="Ctrl+Q", triggered=self.close))
         self._recent_menu = file_menu.addMenu(tr("recent_files"))
         self._update_recent_menu()
@@ -495,6 +504,7 @@ class MainWindow(QMainWindow):
 
     def _on_editor_changed(self, editor: Editor):
         self._connect_editor(editor)
+        self._recovery_timer.start()
         if editor:
             self._apply_editor_settings(editor)
             self._apply_editor_state()
@@ -594,6 +604,7 @@ class MainWindow(QMainWindow):
 
     def _on_content_changed(self):
         self._preview_timer.start()
+        self._recovery_timer.start()
         self._update_counts()
         self._tab_manager._update_tab_display(self._tab_manager.current_index())
         # 更新大纲
@@ -838,16 +849,124 @@ class MainWindow(QMainWindow):
         editor = self._editor
         if not editor:
             return False
+        content = editor.get_markdown()
         try:
-            self._write_text_file(path, editor.get_markdown())
+            self._write_text_file(path, content)
         except Exception as e:
             QMessageBox.warning(self, tr("error_title"), tr("error_save_file", error=str(e)))
             return False
+        versions.save_version(path, content, "manual")
         editor.document().setModified(False)
         self._tab_manager._update_tab_display(self._tab_manager.current_index())
         self._show_autosave_indicator(tr("status_saved"))
         self._add_recent_file(path)
+        self._save_recovery_snapshot()
         return True
+
+    def _save_recovery_snapshot(self):
+        """把所有标签页内容写入恢复快照，用于异常退出后的恢复。"""
+        try:
+            tabs = []
+            active = self._tab_manager.current_index()
+            for i in range(self._tab_manager.count()):
+                tab = self._tab_manager.widget(i)
+                if not tab or not getattr(tab, "editor", None):
+                    continue
+                content = tab.editor.get_markdown()
+                tabs.append({
+                    "file_path": tab.file_path or "",
+                    "title": tab.title,
+                    "content": content,
+                    "modified": bool(tab.is_modified()),
+                })
+            if not any(t.get("content") for t in tabs):
+                return
+            recovery.save_session(tabs, active_index=active)
+        except Exception as e:
+            self.logger.warning(f"Failed to save recovery snapshot: {e}")
+
+    def _maybe_restore_recovery(self):
+        data = recovery.load_session()
+        if not data:
+            return
+        restored = [t for t in data.get("tabs", [])
+                    if isinstance(t, dict) and (t.get("content") or t.get("file_path"))]
+        if not restored:
+            recovery.clear_session()
+            return
+        reply = QMessageBox.question(
+            self, tr("recovery_title"),
+            tr("recovery_msg").format(count=len(restored)),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if reply != QMessageBox.Yes:
+            recovery.clear_session()
+            return
+        try:
+            current_tab = self._tab_manager.get_current_tab()
+            for i, item in enumerate(restored):
+                title = item.get("title") or tr("untitled")
+                path = item.get("file_path") or None
+                content = item.get("content") or ""
+                modified = bool(item.get("modified", True))
+                if (i == 0 and current_tab is not None
+                        and not current_tab.editor.get_markdown()
+                        and not current_tab.file_path):
+                    tab = current_tab
+                    tab.editor.setPlainText(content)
+                    tab.file_path = path
+                    tab._title = os.path.basename(path) if path else title
+                    self._apply_editor_settings(tab.editor)
+                    tab.editor.document().setModified(modified)
+                    self._tab_manager._update_tab_display(0)
+                else:
+                    editor = self._tab_manager.add_tab(title, content)
+                    tab = self._tab_manager.get_current_tab()
+                    if tab:
+                        tab.file_path = path
+                        tab._title = os.path.basename(path) if path else title
+                        self._apply_editor_settings(editor)
+                        editor.document().setModified(modified)
+                        self._tab_manager._update_tab_display(
+                            self._tab_manager.current_index())
+            active = int(data.get("active_index", 0) or 0)
+            if 0 <= active < self._tab_manager.count():
+                self._tab_manager._tab_bar.setCurrentIndex(active)
+            self._update_counts()
+            self._update_window_title()
+            if self._editor:
+                self._outline.update_outline(self._editor.get_markdown())
+            self._preview_timer.start()
+            self._status_bar.showMessage(
+                tr("recovery_restored").format(count=len(restored)), 4000)
+        finally:
+            self._recovery_timer.stop()
+            recovery.clear_session()
+
+    def _show_version_history(self):
+        tab = self._tab_manager.get_current_tab()
+        if not tab or not tab.file_path:
+            QMessageBox.information(self, tr("version_history_title"),
+                                    tr("version_history_need_file"))
+            return
+        dlg = VersionHistoryDialog(tab.file_path, self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        content = dlg.selected_content()
+        editor = self._editor
+        if content is None or not editor:
+            return
+        versions.save_version(tab.file_path, editor.get_markdown(), "before-restore")
+        cursor = editor.textCursor()
+        cursor.beginEditBlock()
+        cursor.select(QTextCursor.Document)
+        cursor.insertText(content)
+        cursor.endEditBlock()
+        editor.document().setModified(True)
+        self._tab_manager._update_tab_display(self._tab_manager.current_index())
+        self._update_counts()
+        self._outline.update_outline(content)
+        self._preview_timer.start()
+        self._status_bar.showMessage(tr("version_restored"), 3000)
 
     def _auto_save(self):
         if not config_manager.get("editor.auto_save", True):
@@ -856,7 +975,9 @@ class MainWindow(QMainWindow):
         tab = self._tab_manager.get_current_tab()
         if editor and tab and tab.file_path and editor.document().isModified():
             try:
-                self._write_text_file(tab.file_path, editor.get_markdown())
+                content = editor.get_markdown()
+                self._write_text_file(tab.file_path, content)
+                versions.save_version(tab.file_path, content, "auto")
                 editor.document().setModified(False)
                 self._tab_manager._update_tab_display(self._tab_manager.current_index())
                 self._show_autosave_indicator(tr("status_autosaved"))
@@ -1327,4 +1448,9 @@ class MainWindow(QMainWindow):
         if self._preview_dock.isVisible():
             updates["window"]["preview_dock_width"] = self._preview_dock.width()
         config_manager.update(updates)
+        try:
+            self._recovery_timer.stop()
+            recovery.clear_session()
+        except Exception:
+            pass
         event.accept()

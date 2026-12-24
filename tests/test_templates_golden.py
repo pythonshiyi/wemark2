@@ -4,6 +4,7 @@
     set WEMARK_UPDATE_GOLDEN=1 && python -m pytest tests/test_templates_golden.py -q
 """
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -66,8 +67,15 @@ def _golden_path(kind: str, name: str) -> Path:
     return GOLDEN_DIR / kind / f"{name}.html"
 
 
+def _normalize_vendor_paths(html: str) -> str:
+    """离线 vendor 资源的绝对 file:// 路径与机器相关，快照中统一为占位符。"""
+    return re.sub(r"file:///[A-Za-z]:[^\"']*?/assets/vendor/",
+                  "wemark-vendor:///", html)
+
+
 def _assert_golden(kind: str, name: str, actual: str):
     path = _golden_path(kind, name)
+    actual = _normalize_vendor_paths(actual)
     if UPDATE:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(actual, encoding="utf-8", newline="\n")
