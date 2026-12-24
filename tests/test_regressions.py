@@ -416,6 +416,7 @@ class TestAIPanelFixes:
         config_manager.set("ai.context_max_chars", 600)
         kind, text, truncated = panel._collect_context()
         assert kind == "document" and truncated is True and len(text) == 600
+        assert "…" in text
         combo.setCurrentIndex(combo.findData("off"))
         assert panel._collect_context() == ("", "", False)
         combo.setCurrentIndex(combo.findData("selection"))
@@ -521,6 +522,7 @@ class TestTabAndSettingsFixes:
         dlg._ai_api_mode.setCurrentIndex(
             dlg._ai_api_mode.findData("chat_completions"))
         dlg._ai_context_max.setValue(8000)
+        dlg._ai_timeout.setValue(150)
         dlg._save()
         assert config_manager.get("editor.font_size") == 18
         assert config_manager.get("theme") == "dark"
@@ -528,6 +530,37 @@ class TestTabAndSettingsFixes:
         assert config_manager.get("template.custom_css") == "p{color:red}"
         assert config_manager.get("ai.api_mode") == "chat_completions"
         assert config_manager.get("ai.context_max_chars") == 8000
+        assert config_manager.get("ai.request_timeout") == 150
+
+    def test_test_connection_uses_configured_api_mode(self, qapp, monkeypatch):
+        from PySide6.QtWidgets import QMessageBox
+        from ui.settings_dialog import SettingsDialog
+        captured = {}
+
+        class FakeClient:
+            def __init__(self, cfg):
+                captured["cfg"] = cfg
+
+            def chat(self, messages, **kwargs):
+                captured["messages"] = messages
+                return object()
+
+        monkeypatch.setattr("core.ai_client.AIClient", FakeClient)
+        monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+        monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+        dlg = SettingsDialog()
+        dlg._ai_key.setText("sk-test")
+        dlg._ai_url.setText("https://opencode.ai/zen/go/v1/")
+        dlg._ai_model.setEditText("gpt-test")
+        dlg._ai_api_mode.setCurrentIndex(
+            dlg._ai_api_mode.findData("chat_completions"))
+        dlg._ai_timeout.setValue(180)
+        dlg._test_connection()
+        assert captured["cfg"]["base_url"] == "https://opencode.ai/zen/go/v1/"
+        assert captured["cfg"]["api_mode"] == "chat_completions"
+        assert captured["cfg"]["model"] == "gpt-test"
+        assert captured["cfg"]["request_timeout"] == 180
+        assert captured["messages"] == [{"role": "user", "content": "Hi"}]
 
 
 class TestNewTemplateSet:

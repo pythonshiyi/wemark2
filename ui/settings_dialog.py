@@ -168,6 +168,14 @@ class SettingsDialog(QDialog):
         self._ai_context_max.setSuffix(tr("settings_context_suffix"))
         self._ai_context_max.setToolTip(tr("settings_context_tip"))
         pl.addRow(tr("settings_context_max"), self._ai_context_max)
+
+        self._ai_timeout = QSpinBox()
+        self._ai_timeout.setRange(10, 900)
+        self._ai_timeout.setSingleStep(10)
+        self._ai_timeout.setValue(120)
+        self._ai_timeout.setSuffix(tr("settings_request_timeout_suffix"))
+        self._ai_timeout.setToolTip(tr("settings_request_timeout_tip"))
+        pl.addRow(tr("settings_request_timeout"), self._ai_timeout)
         layout.addWidget(params)
         layout.addStretch()
         return w
@@ -378,6 +386,7 @@ class SettingsDialog(QDialog):
         self._ai_max_tokens.setValue(c.get("ai.max_tokens", 4096))
         self._ai_max_turns.setValue(c.get("ai.max_conversation_turns", 20))
         self._ai_context_max.setValue(int(c.get("ai.context_max_chars", 12000) or 12000))
+        self._ai_timeout.setValue(int(c.get("ai.request_timeout", 120) or 120))
 
         family = c.get("editor.font_family", "Consolas")
         idx = self._font_family.findText(family)
@@ -449,6 +458,7 @@ class SettingsDialog(QDialog):
                 "max_conversation_turns": self._ai_max_turns.value(),
                 "api_mode": self._ai_api_mode.currentData() or "auto",
                 "context_max_chars": self._ai_context_max.value(),
+                "request_timeout": self._ai_timeout.value(),
             },
             "editor": {
                 "font_family": self._font_family.currentText(),
@@ -529,20 +539,26 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, tr("settings_test_conn"), tr("settings_fill_url"))
             return
 
-        from openai import OpenAI
+        from core.ai_client import AIClient
         QApplication.setOverrideCursor(QCursor(_Qt.WaitCursor))
         QApplication.processEvents()
         try:
-            client = OpenAI(api_key=api_key, base_url=base_url, timeout=15.0)
-            model = self._ai_model.currentText() or "deepseek-v4-flash"
+            model = self._ai_model.currentText().strip() or "deepseek-v4-flash"
             thinking = self._ai_thinking.isChecked()
-            kwargs = dict(
-                model=model,
-                input=[{"role": "user", "content": "Hi"}],
-                max_output_tokens=16,
-            )
-            kwargs["reasoning"] = {"effort": self._ai_reasoning.currentData() or "high" if thinking else "none"}
-            client.responses.create(**kwargs)
+            cfg = {
+                "api_key": api_key.strip(),
+                "base_url": base_url.strip(),
+                "model": model,
+                "api_mode": self._ai_api_mode.currentData() or "auto",
+                "temperature": self._ai_temp.value(),
+                "top_p": self._ai_top_p.value(),
+                "max_tokens": 64,
+                "thinking_enabled": thinking,
+                "reasoning_effort": self._ai_reasoning.currentData() or "high",
+                "request_timeout": self._ai_timeout.value(),
+            }
+            client = AIClient(cfg)
+            client.chat([{"role": "user", "content": "Hi"}], max_tokens=64)
             QApplication.restoreOverrideCursor()
             QMessageBox.information(self, tr("settings_test_conn"), tr("settings_test_ok"))
         except Exception as e:

@@ -49,6 +49,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "api_mode": "auto",
         "context_scope": "smart",
         "context_max_chars": 12000,
+        "request_timeout": 120,
+        "custom_headers": {},
     },
     "language": "zh-CN",
     "theme": "light",

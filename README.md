@@ -34,8 +34,9 @@
 - **AI 技能库**：从内置 40+ 提示词与自定义提示词中按分类一键执行（公众号标题、开头钩子、排版优化、去 AI 味、精简压缩、事实核查、双语对照等）
 - **提示词管理**：内置提示词库，支持自定义预设与 🎭 角色设定（自定义人格 + 开场白）
 - **对话历史**：自动保存、搜索、重命名、删除，一键新建对话
-- **可调参数**：temperature / top_p / 思考模式 / max_tokens / 上下文轮数上限
+- **可调参数**：temperature / top_p / 思考模式 / max_tokens / 上下文轮数上限 / 上下文大小 / 请求超时
 - **多协议兼容**：自动优先 Responses API，失败时回退 Chat Completions，并可手动指定接口模式
+- **OpenAI 兼容自适应**：自动补全 `/v1` 路径、剥离误粘贴的完整端点、按服务报错自动降级不支持的参数（temperature / top_p / max_tokens / stream_options / reasoning）、兼容 reasoning_details 与多段 content、OpenCode / OpenRouter 专用请求头、Retry-After 退避重试
 
 #### 📤 公众号发布
 
@@ -99,7 +100,7 @@ pip install -r tests/requirements-test.txt
 pytest
 ```
 
-15 个测试模块覆盖：AI 客户端、渲染器、剪贴板、配置、会话管理、编辑器、大纲、模板选择、i18n、Markdown 高亮、主窗口设置联动与回归测试等（524 个用例，含 15 套模板的公众号/导出 golden 快照测试）。
+15 个测试模块覆盖：AI 客户端、渲染器、剪贴板、配置、会话管理、编辑器、大纲、模板选择、i18n、Markdown 高亮、主窗口设置联动与回归测试等（543 个用例，含 15 套模板的公众号/导出 golden 快照测试）。
 
 ---
 
@@ -125,8 +126,9 @@ pytest
 - Document-aware context with Smart / Selection / Document / Off scopes and a configurable context limit
 - AI skills library: one-click execution of 40+ built-in and custom prompts by category (WeChat headlines, opening hooks, layout polish, de-AI rewrite, shortening, fact check, bilingual output, etc.)
 - Prompt presets, custom prompts, and 🎭 character roles (persona + greeting)
-- Conversation history with search / rename / delete; configurable temperature, top_p, reasoning, context-turn limits and context size
+- Conversation history with search / rename / delete; configurable temperature, top_p, reasoning, context-turn limits, context size and request timeout
 - Multi-protocol compatibility: Responses API first with automatic Chat Completions fallback, plus a manual API mode override
+- Adaptive OpenAI compatibility: `/v1` path fallback, stripping pasted endpoint suffixes, automatic downgrade of unsupported parameters (temperature / top_p / max_tokens / stream_options / reasoning), reasoning_details and multi-part content parsing, OpenCode / OpenRouter headers, and Retry-After aware retries
 
 **WeChat Publishing**
 - One-click copy of WeChat rich text (Ctrl+Shift+C) — inline styles, paste-ready
@@ -158,7 +160,7 @@ pip install -r tests/requirements-test.txt
 pytest
 ```
 
-15 test modules cover the AI client, renderer, clipboard, config, conversation manager, editor, outline, template selector, i18n, Markdown highlighting, main-window settings wiring, and regression cases (524 test cases, including golden snapshot tests for WeChat/export output of all 15 templates).
+15 test modules cover the AI client, renderer, clipboard, config, conversation manager, editor, outline, template selector, i18n, Markdown highlighting, main-window settings wiring, and regression cases (543 test cases, including golden snapshot tests for WeChat/export output of all 15 templates).
 
 ---
 

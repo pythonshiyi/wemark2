@@ -415,5 +415,8 @@
   "settings_api_mode_chat": "Chat Completions",
   "settings_context_max": "Document context limit:",
   "settings_context_suffix": " chars",
-  "settings_context_tip": "Maximum document characters sent to AI; longer content is truncated."
+  "settings_context_tip": "Maximum document characters sent to AI; longer content is truncated.",
+  "settings_request_timeout": "Request timeout:",
+  "settings_request_timeout_suffix": " s",
+  "settings_request_timeout_tip": "How long to wait for one AI request; increase it for slower reasoning models."
 }

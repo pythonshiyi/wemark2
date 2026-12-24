@@ -415,5 +415,8 @@
   "settings_api_mode_chat": "Chat Completions",
   "settings_context_max": "文档上下文上限：",
   "settings_context_suffix": " 字符",
-  "settings_context_tip": "发送给 AI 的文档上下文最大字符数，超出部分自动截断"
+  "settings_context_tip": "发送给 AI 的文档上下文最大字符数，超出部分自动截断",
+  "settings_request_timeout": "请求超时：",
+  "settings_request_timeout_suffix": " 秒",
+  "settings_request_timeout_tip": "单次 AI 请求等待时间，推理模型较慢时可适当调大"
 }

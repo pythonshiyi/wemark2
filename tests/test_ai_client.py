@@ -3,7 +3,10 @@ from unittest.mock import MagicMock, patch, PropertyMock
 
 import pytest
 
-from core.ai_client import AIClient, UsageInfo, ChatResponse, RETRYABLE_STATUS
+from core.ai_client import (
+    AIClient, UsageInfo, ChatResponse, RETRYABLE_STATUS,
+    normalize_base_url, alternate_base_url, request_headers,
+)
 
 
 class TestUsageInfo:
@@ -177,6 +180,26 @@ def _chat_response(content="Hi", reasoning="", prompt=3, completion=4):
     )
 
 
+def _responses_response(text="Hi", reasoning="", prompt=3, completion=4):
+    output = []
+    if reasoning:
+        output.append(SimpleNamespace(
+            type="reasoning",
+            summary=[SimpleNamespace(text=reasoning)],
+            content=[],
+        ))
+    output.append(SimpleNamespace(
+        type="message",
+        content=[{"type": "output_text", "text": text}],
+    ))
+    return SimpleNamespace(
+        output_text=text,
+        output=output,
+        usage=SimpleNamespace(input_tokens=prompt, output_tokens=completion,
+                              total_tokens=prompt + completion),
+    )
+
+
 class TestChatCompletionsProtocol:
     def _client(self, mode="chat_completions"):
         c = AIClient()
@@ -289,3 +312,248 @@ class TestRetryAndModelsFallback:
             inst.get.return_value = r200
             mock_client.return_value.__enter__.return_value = inst
             assert c.fetch_models("http://localhost:11434") == ["qwen-plus", "local-llm"]
+
+
+class TestOpenCodeGatewayCompatibility:
+    def test_opencode_client_sets_session_and_user_agent_defaults(self):
+        with patch("core.ai_client.OpenAI") as mock_openai:
+            AIClient({"api_key": "sk-test",
+                      "base_url": "https://opencode.ai/zen/go/v1/"})
+            headers = mock_openai.call_args.kwargs["default_headers"]
+            assert headers.get("x-opencode-session")
+            assert "WeMark" in headers.get("User-Agent", "")
+
+    def test_non_opencode_client_omits_session_header(self):
+        with patch("core.ai_client.OpenAI") as mock_openai:
+            AIClient({"api_key": "sk-test",
+                      "base_url": "https://api.deepseek.com"})
+            headers = mock_openai.call_args.kwargs["default_headers"]
+            assert "x-opencode-session" not in headers
+            assert "WeMark" in headers.get("User-Agent", "")
+
+    def test_opencode_chat_uses_conversation_session_id(self):
+        c = AIClient({
+            "api_key": "sk-test",
+            "base_url": "https://opencode.ai/zen/go/v1/",
+            "api_mode": "chat_completions",
+        })
+        c._client = MagicMock()
+        c._client.chat.completions.create.return_value = _chat_response("ok")
+        c.chat([{"role": "user", "content": "hi"}], session_id="conv_abc")
+        kwargs = c._client.chat.completions.create.call_args.kwargs
+        assert kwargs["extra_headers"]["x-opencode-session"] == "conv_abc"
+        assert "WeMark" in kwargs["extra_headers"]["User-Agent"]
+
+    def test_opencode_responses_uses_session_header_and_auto_fallback(self):
+        c = AIClient({
+            "api_key": "sk-test",
+            "base_url": "https://opencode.ai/zen/go/v1/",
+            "api_mode": "auto",
+        })
+        c._client = MagicMock()
+        c._client.responses.create.side_effect = _FakeAPIError(
+            "400 - responses endpoint unsupported", 400)
+        c._client.chat.completions.create.return_value = _chat_response("fallback")
+        resp = c.chat([{"role": "user", "content": "hi"}], session_id="conv_1")
+        assert resp.content == "fallback"
+        first_kwargs = c._client.responses.create.call_args.kwargs
+        assert first_kwargs["extra_headers"]["x-opencode-session"] == "conv_1"
+        second_kwargs = c._client.chat.completions.create.call_args.kwargs
+        assert second_kwargs["extra_headers"]["x-opencode-session"] == "conv_1"
+
+    def test_fetch_models_sends_opencode_headers(self):
+        c = AIClient({"api_key": "sk-test",
+                      "base_url": "https://opencode.ai/zen/go/v1/"})
+        r200 = MagicMock(status_code=200)
+        r200.json.return_value = {"data": [{"id": "m1"}]}
+        with patch("httpx.Client") as mock_client:
+            inst = MagicMock()
+            inst.get.return_value = r200
+            mock_client.return_value.__enter__.return_value = inst
+            assert c.fetch_models("https://opencode.ai/zen/go/v1/", "sk-test") == ["m1"]
+            headers = inst.get.call_args.kwargs["headers"]
+            assert "WeMark" in headers["User-Agent"]
+            assert headers.get("x-opencode-session")
+            assert headers["Authorization"] == "Bearer sk-test"
+
+
+class TestOpenAICompatibleAdaptation:
+    def _client(self, base_url="https://api.example.com/v1", mode="chat_completions"):
+        return AIClient({"api_key": "sk-test", "base_url": base_url,
+                         "api_mode": mode})
+
+    def test_normalize_and_alternate_base_url(self):
+        assert normalize_base_url("https://api.example.com/v1/chat/completions/") == \
+            "https://api.example.com/v1"
+        assert normalize_base_url("https://api.example.com/v1/responses") == \
+            "https://api.example.com/v1"
+        assert alternate_base_url("https://api.example.com") == \
+            "https://api.example.com/v1"
+        assert alternate_base_url("https://api.example.com/v1") is None
+        assert alternate_base_url("http://localhost:8000/api") == \
+            "http://localhost:8000/api/v1"
+
+    def test_openrouter_and_custom_headers(self):
+        headers = request_headers("https://openrouter.ai/api/v1", "sess",
+                                  {"X-Custom": "value"})
+        assert headers["X-Title"] == "WeMark"
+        assert headers["HTTP-Referer"].startswith("https://github.com/")
+        assert headers["X-Custom"] == "value"
+
+    def test_chat_adapts_temperature_and_top_p(self):
+        c = self._client()
+        c._client = MagicMock()
+        c._client.chat.completions.create.side_effect = [
+            _FakeAPIError("Unsupported parameter: temperature", 400),
+            _FakeAPIError("Unsupported parameter: top_p", 400),
+            _chat_response("adapted"),
+        ]
+        resp = c.chat([{"role": "user", "content": "hi"}])
+        assert resp.content == "adapted"
+        final_kwargs = c._client.chat.completions.create.call_args_list[-1].kwargs
+        assert "temperature" not in final_kwargs
+        assert "top_p" not in final_kwargs
+        assert c._quirks >= {"no_temperature", "no_top_p"}
+
+    def test_chat_adapts_max_tokens_to_max_completion_tokens(self):
+        c = self._client()
+        c._client = MagicMock()
+        c._client.chat.completions.create.side_effect = [
+            _FakeAPIError("Unsupported parameter: 'max_tokens' is not supported "
+                          "with this model. Use 'max_completion_tokens' instead.", 400),
+            _chat_response("first"),
+            _chat_response("second"),
+        ]
+        resp = c.chat([{"role": "user", "content": "hi"}])
+        assert resp.content == "first"
+        second_kwargs = c._client.chat.completions.create.call_args_list[1].kwargs
+        assert "max_tokens" not in second_kwargs
+        assert second_kwargs["max_completion_tokens"] == c._max_tokens
+        resp2 = c.chat([{"role": "user", "content": "hi again"}])
+        assert resp2.content == "second"
+        third_kwargs = c._client.chat.completions.create.call_args_list[2].kwargs
+        assert "max_tokens" not in third_kwargs
+        assert third_kwargs["max_completion_tokens"] == c._max_tokens
+
+    def test_chat_adapts_stream_options(self):
+        c = self._client()
+        c._client = MagicMock()
+        stream = _FakeStream([
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(
+                content="ok", reasoning_content=None))]),
+        ])
+        c._client.chat.completions.create.side_effect = [
+            _FakeAPIError("stream_options is not supported", 400),
+            stream,
+        ]
+        items = list(c.chat([{"role": "user", "content": "hi"}], stream=True))
+        assert {"delta_content": "ok"} in items
+        first_kwargs = c._client.chat.completions.create.call_args_list[0].kwargs
+        second_kwargs = c._client.chat.completions.create.call_args_list[1].kwargs
+        assert first_kwargs["stream_options"] == {"include_usage": True}
+        assert "stream_options" not in second_kwargs
+        assert "no_stream_options" in c._quirks
+
+    def test_responses_adapts_unsupported_reasoning(self):
+        c = self._client(base_url="https://api.openai.com/v1", mode="responses")
+        c._client = MagicMock()
+        c._client.responses.create.side_effect = [
+            _FakeAPIError("Unsupported parameter: reasoning", 400),
+            _responses_response("ok", "think"),
+        ]
+        resp = c.chat([{"role": "user", "content": "hi"}])
+        assert resp.content == "ok" and resp.reasoning_content == "think"
+        first_kwargs = c._client.responses.create.call_args_list[0].kwargs
+        second_kwargs = c._client.responses.create.call_args_list[1].kwargs
+        assert "reasoning" in first_kwargs and "reasoning" not in second_kwargs
+        assert "no_reasoning" in c._quirks
+
+    def test_base_url_without_v1_retries_with_v1(self):
+        primary = MagicMock()
+        alt = MagicMock()
+        primary.chat.completions.create.side_effect = _FakeAPIError("Not Found", 404)
+        alt.chat.completions.create.return_value = _chat_response("alt works")
+        with patch("core.ai_client.create_openai_client",
+                   side_effect=[primary, alt]) as mock_create:
+            c = AIClient({"api_key": "sk-test",
+                          "base_url": "https://api.example.com",
+                          "api_mode": "chat_completions"})
+            resp = c.chat([{"role": "user", "content": "hi"}])
+            assert resp.content == "alt works"
+            assert c._use_alt_base is True
+            assert mock_create.call_args_list[1].args[1] == "https://api.example.com/v1"
+            # 后续请求直接使用备用端点
+            alt.chat.completions.create.return_value = _chat_response("again")
+            assert c.chat([{"role": "user", "content": "hi"}]).content == "again"
+            assert primary.chat.completions.create.call_count == 1
+
+    def test_chat_response_parses_content_parts_and_reasoning_details(self):
+        msg = SimpleNamespace(
+            content=[{"type": "text", "text": "Hello "}, {"type": "text", "text": "world"}],
+            reasoning_content=None,
+            reasoning_details=[
+                {"type": "reasoning.text", "text": "step1"},
+                {"type": "reasoning.text", "text": "step2"},
+            ],
+        )
+        resp = AIClient._parse_chat_response(SimpleNamespace(
+            choices=[SimpleNamespace(message=msg)],
+            usage=SimpleNamespace(input_tokens=2, output_tokens=3, total_tokens=5),
+        ))
+        assert resp.content == "Hello world"
+        assert resp.reasoning_content == "step1step2"
+        assert resp.usage.prompt_tokens == 2 and resp.usage.total_tokens == 5
+
+    def test_stream_parses_reasoning_details_and_list_content(self):
+        c = self._client()
+        c._client = MagicMock()
+        chunks = [
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(
+                content=None, reasoning_content=None,
+                reasoning_details=[{"text": "why"}]))]),
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(
+                content=[{"type": "text", "text": "ans"}],
+                reasoning_content=None))]),
+        ]
+        c._client.chat.completions.create.return_value = _FakeStream(chunks)
+        items = list(c.chat([{"role": "user", "content": "hi"}], stream=True))
+        assert {"delta_reasoning": "why"} in items
+        assert {"delta_content": "ans"} in items
+
+    def test_responses_parse_fallback_content_parts(self):
+        resp_obj = _responses_response("", "because")
+        resp_obj.output_text = ""
+        resp_obj.output = [
+            SimpleNamespace(type="message",
+                            content=[{"type": "output_text", "text": "fallback text"}]),
+            SimpleNamespace(type="reasoning",
+                            summary=[SimpleNamespace(text="think")], content=[]),
+        ]
+        parsed = AIClient()._parse_response(resp_obj)
+        assert parsed.content == "fallback text"
+        assert parsed.reasoning_content == "think"
+
+    def test_retry_delay_respects_retry_after_header(self):
+        err = _FakeAPIError("rate limited", 429)
+        err.response = SimpleNamespace(headers={"retry-after": "5"})
+        assert AIClient._retry_delay(err, 0) == 5.0
+        err2 = _FakeAPIError("rate limited", 429)
+        assert AIClient._retry_delay(err2, 1) == 2.0
+
+    def test_fetch_models_normalizes_endpoint_suffix(self):
+        c = AIClient()
+        r200 = MagicMock(status_code=200)
+        r200.json.return_value = {"data": [{"id": "a"}, {"id": "a"}, {"id": "b"}]}
+        with patch("httpx.Client") as mock_client:
+            inst = MagicMock()
+            inst.get.return_value = r200
+            mock_client.return_value.__enter__.return_value = inst
+            models = c.fetch_models("https://api.example.com/v1/chat/completions")
+            assert models == ["a", "b"]
+            assert inst.get.call_args.args[0] == "https://api.example.com/v1/models"
+
+    def test_request_timeout_config_is_used(self):
+        with patch("core.ai_client.create_openai_client") as mock_create:
+            AIClient({"api_key": "sk-test", "base_url": "https://api.example.com",
+                      "request_timeout": 240})
+            assert mock_create.call_args.kwargs["timeout"] == 240.0

@@ -351,13 +351,21 @@ class AIStreamWorker(QThread):
         super().__init__(parent)
         self._messages = messages
         self._stopped = threading.Event()
+        self.session_id = None
 
     def stop(self):
         self._stopped.set()
 
     def run(self):
         try:
-            gen = ai_client.chat(self._messages, stream=True)
+            if self.session_id:
+                try:
+                    gen = ai_client.chat(self._messages, stream=True,
+                                         session_id=self.session_id)
+                except TypeError:
+                    gen = ai_client.chat(self._messages, stream=True)
+            else:
+                gen = ai_client.chat(self._messages, stream=True)
             full = ""
             for item in gen:
                 if self._stopped.is_set():
@@ -1127,7 +1135,14 @@ class AIPanel(QWidget):
         max_chars = max(500, min(200000, max_chars))
         truncated = len(text) > max_chars
         if truncated:
-            text = text[:max_chars]
+            marker = "\n\n…（中间内容已省略）…\n\n"
+            if max_chars <= len(marker) + 100:
+                text = text[:max_chars]
+            else:
+                budget = max_chars - len(marker)
+                head = budget * 3 // 5
+                tail = budget - head
+                text = text[:head] + marker + text[-tail:]
         return kind, text, truncated
 
     def _update_context_preview(self):
@@ -1430,7 +1445,7 @@ class AIPanel(QWidget):
         self._pending_content = ""
         self._pending_reasoning = ""
         self.action_started.emit(label)
-        self._worker = AIStreamWorker(messages)
+        self._worker = self._create_worker(messages)
         self._worker.chunk_received.connect(self._on_chunk)
         self._worker.reasoning_chunk.connect(self._on_reasoning_chunk)
         self._worker.usage_received.connect(self._on_usage)
@@ -1583,7 +1598,7 @@ class AIPanel(QWidget):
         self._stop_btn.setVisible(True)
         self._input.setEnabled(False)
 
-        self._worker = AIStreamWorker(api_messages)
+        self._worker = self._create_worker(api_messages)
         self._worker.chunk_received.connect(self._on_chunk)
         self._worker.reasoning_chunk.connect(self._on_reasoning_chunk)
         self._worker.usage_received.connect(self._on_usage)
@@ -1699,13 +1714,20 @@ class AIPanel(QWidget):
         self._input.setEnabled(False)
         self._clear_btn.setEnabled(False)
 
-        self._worker = AIStreamWorker(api_messages)
+        self._worker = self._create_worker(api_messages)
         self._worker.chunk_received.connect(self._on_chunk)
         self._worker.reasoning_chunk.connect(self._on_reasoning_chunk)
         self._worker.usage_received.connect(self._on_usage)
         self._worker.finished.connect(self._on_finished)
         self._worker.error_occurred.connect(self._on_error)
         self._worker.start()
+
+    def _create_worker(self, messages: list):
+        worker = AIStreamWorker(messages)
+        conv_id = getattr(self, "_current_conv_id", "") or None
+        if conv_id:
+            worker.session_id = conv_id
+        return worker
 
     def _on_chunk(self, text: str):
         self._pending_content += text
