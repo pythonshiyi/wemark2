@@ -83,8 +83,8 @@ class TestConfigManagerPersistence:
 
     def test_set_nested_key(self, isolated_home):
         cm = ConfigManager()
-        cm.set("ai.model", "deepseek-v4-flash")
-        assert cm.get("ai.model") == "deepseek-v4-flash"
+        cm.set("ai.model", "deepseek-flash")
+        assert cm.get("ai.model") == "deepseek-flash"
 
     def test_get_with_default_fallback(self, isolated_home):
         cm = ConfigManager()
@@ -144,7 +144,7 @@ class TestConfigManagerEdgeCases:
         cm = ConfigManager()
         assert cm.get("language") == "zh-CN"
         assert cm.get("window.width") == 1400
-        assert cm.get("ai.model") == "deepseek-v4-flash"
+        assert cm.get("ai.model") == "deepseek-flash"
 
     def test_override_with_new_section(self, isolated_home):
         cm = ConfigManager()

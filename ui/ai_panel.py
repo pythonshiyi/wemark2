@@ -272,11 +272,20 @@ class ChatBubble(QFrame):
                 blocks.append(m.group(1))
         return blocks
 
-    def set_usage(self, prompt_tokens: int, completion_tokens: int):
+    def set_usage(self, prompt_tokens: int, completion_tokens: int,
+                  cached: int = 0, reasoning: int = 0, searches: int = 0):
         if hasattr(self, "_usage_label") and self._usage_label:
-            self._usage_label.setText(
-                f"📊 {tr('usage_label', prompt=prompt_tokens, completion=completion_tokens)}"
-            )
+            text = f"📊 {tr('usage_label', prompt=prompt_tokens, completion=completion_tokens)}"
+            extra = []
+            if cached:
+                extra.append(tr("usage_cached", tokens=cached))
+            if reasoning:
+                extra.append(tr("usage_reasoning", tokens=reasoning))
+            if searches:
+                extra.append(tr("usage_search", count=searches))
+            if extra:
+                text += " · " + " · ".join(extra)
+            self._usage_label.setText(text)
             self._usage_label.setVisible(True)
 
     def show_actions(self):
@@ -344,6 +353,8 @@ class AIStreamWorker(QThread):
     chunk_received = Signal(str)
     reasoning_chunk = Signal(str)
     usage_received = Signal(int, int)
+    usage_detail = Signal(object)
+    meta_received = Signal(object)
     finished = Signal(str)
     error_occurred = Signal(str)
 
@@ -352,19 +363,24 @@ class AIStreamWorker(QThread):
         self._messages = messages
         self._stopped = threading.Event()
         self.session_id = None
+        self.web_search = False
+        self.enable_title = False
 
     def stop(self):
         self._stopped.set()
 
     def run(self):
         try:
+            kwargs = {"stream": True}
             if self.session_id:
-                try:
-                    gen = ai_client.chat(self._messages, stream=True,
-                                         session_id=self.session_id)
-                except TypeError:
-                    gen = ai_client.chat(self._messages, stream=True)
-            else:
+                kwargs["session_id"] = self.session_id
+            if self.web_search:
+                kwargs["web_search"] = True
+            if self.enable_title:
+                kwargs["enable_title"] = True
+            try:
+                gen = ai_client.chat(self._messages, **kwargs)
+            except TypeError:
                 gen = ai_client.chat(self._messages, stream=True)
             full = ""
             for item in gen:
@@ -377,6 +393,10 @@ class AIStreamWorker(QThread):
                     if "_usage" in item:
                         u = item["_usage"]
                         self.usage_received.emit(u.prompt_tokens, u.completion_tokens)
+                        self.usage_detail.emit(u)
+                        continue
+                    if "_meta" in item:
+                        self.meta_received.emit(item["_meta"])
                         continue
                     rc = item.get("delta_reasoning", "")
                     dc = item.get("delta_content", "")
@@ -421,6 +441,8 @@ class AIPanel(QWidget):
         self._pending_is_regenerate = False
         self._pending_regen_idx = -1
         self._pm_dialog = None
+        self._pending_meta = None
+        self._current_conv_title = ""
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -486,6 +508,16 @@ class AIPanel(QWidget):
         self._refresh_prompt_combo()
         self._prompt_combo.currentIndexChanged.connect(self._on_prompt_index_changed)
         row.addWidget(self._prompt_combo, 1)
+
+        self._web_btn = QPushButton(f"🌐 {tr('ai_web_search')}")
+        self._web_btn.setToolTip(tr("ai_web_search_tip"))
+        self._web_btn.setProperty("role", "ghost")
+        self._web_btn.setCheckable(True)
+        self._web_btn.setChecked(bool(config_manager.get("ai.deepseek_web_search", False)))
+        self._web_btn.setCursor(Qt.PointingHandCursor)
+        self._web_btn.toggled.connect(
+            lambda checked: config_manager.set("ai.deepseek_web_search", bool(checked)))
+        row.addWidget(self._web_btn)
 
         self._manage_presets_btn = QPushButton(f"⚙ {tr('ai_manage_presets')}")
         self._manage_presets_btn.setToolTip(tr("prompt_mgr_title"))
@@ -1280,7 +1312,9 @@ class AIPanel(QWidget):
         if not self._confirm_clear():
             return
         self._current_conv_id = conv_id
+        saved_title = item.text().split("\n")[0].strip()
         self._load_messages(messages)
+        self._current_conv_title = saved_title
         self._history_btn.setChecked(False)
         self._input.setFocus()
 
@@ -1301,6 +1335,8 @@ class AIPanel(QWidget):
             )
             if ok and new_name:
                 cm.rename_conversation(conv_id, new_name)
+                if conv_id == self._current_conv_id:
+                    self._current_conv_title = new_name
                 self._refresh_history_list()
         elif action == delete_action:
             reply = QMessageBox.question(
@@ -1323,18 +1359,41 @@ class AIPanel(QWidget):
             self._refresh_history_list()
             self._start_new_conversation()
 
+    @staticmethod
+    def _to_api_message(m: dict) -> dict:
+        clean = {"role": m.get("role", "user"), "content": m.get("content", "")}
+        for key in ("reasoning_content", "server_tool_calls", "annotations",
+                    "tool_calls", "tool_call_id", "name"):
+            if m.get(key):
+                clean[key] = m[key]
+        return clean
+
+    def _api_messages(self, upto: int = None) -> list:
+        seq = (self._conversation_messages if upto is None
+               else self._conversation_messages[:upto])
+        return [self._to_api_message(m) for m in seq]
+
+    @staticmethod
+    def _meta_to_message_extra(meta: dict = None) -> dict:
+        extra = {}
+        if not isinstance(meta, dict):
+            return extra
+        for key in ("reasoning_content", "server_tool_calls", "annotations"):
+            if meta.get(key):
+                extra[key] = meta[key]
+        return extra
+
     def _save_current_conversation(self):
         if not self._current_conv_id or not self._conversation_messages:
             return
-        title = ""
-        if self._conversation_messages:
+        title = self._current_conv_title or ""
+        if not title:
             for m in self._conversation_messages:
                 if m.get("role") == "user":
-                    title = m["content"][:40]
+                    title = m.get("content", "")[:40]
                     break
-        messages_to_save = []
-        for m in self._conversation_messages:
-            messages_to_save.append({"role": m["role"], "content": m.get("content", "")})
+        messages_to_save = [self._to_api_message(m)
+                            for m in self._conversation_messages]
         cm.save_conversation(self._current_conv_id, messages_to_save, title)
 
     def _load_messages(self, messages: list):
@@ -1444,13 +1503,11 @@ class AIPanel(QWidget):
         self._pending_bubble = bubble
         self._pending_content = ""
         self._pending_reasoning = ""
+        self._pending_meta = None
         self.action_started.emit(label)
         self._worker = self._create_worker(messages)
-        self._worker.chunk_received.connect(self._on_chunk)
-        self._worker.reasoning_chunk.connect(self._on_reasoning_chunk)
-        self._worker.usage_received.connect(self._on_usage)
-        self._worker.finished.connect(self._on_action_finished)
-        self._worker.error_occurred.connect(self._on_action_error)
+        self._connect_worker(self._worker, self._on_action_finished,
+                             self._on_action_error)
         self._worker.start()
 
     def execute_skill(self, prompt_id: str, selected_text: str = "",
@@ -1527,6 +1584,7 @@ class AIPanel(QWidget):
         self._stop_btn.setVisible(False)
         self._input.setEnabled(True)
         self._clear_btn.setEnabled(True)
+        meta = self._pending_meta if isinstance(self._pending_meta, dict) else {}
         if self._pending_bubble:
             if self._pending_content:
                 text = self._pending_content
@@ -1535,7 +1593,12 @@ class AIPanel(QWidget):
                 self._pending_bubble.set_text(f"**[{label}]**\n\n{text}")
                 idx = len(self._conversation_messages)
                 self._pending_bubble._conversation_index = idx
-                self._conversation_messages.append({"role": "assistant", "content": f"**[{label}]**\n\n{text}"})
+                assistant_msg = {
+                    "role": "assistant",
+                    "content": f"**[{label}]**\n\n{text}",
+                }
+                assistant_msg.update(self._meta_to_message_extra(meta))
+                self._conversation_messages.append(assistant_msg)
                 self._save_current_conversation()
             if self._pending_reasoning:
                 self._pending_bubble.set_reasoning(self._pending_reasoning)
@@ -1543,6 +1606,7 @@ class AIPanel(QWidget):
         self._pending_bubble = None
         self._pending_content = ""
         self._pending_reasoning = ""
+        self._pending_meta = None
 
     def _on_action_error(self, err: str):
         self._send_btn.setVisible(True)
@@ -1554,6 +1618,7 @@ class AIPanel(QWidget):
         self._pending_bubble = None
         self._pending_content = ""
         self._pending_reasoning = ""
+        self._pending_meta = None
 
     def _regenerate(self, bubble):
         if self._worker and self._worker.isRunning():
@@ -1566,10 +1631,8 @@ class AIPanel(QWidget):
 
         # 旧回复先保留在对话历史中，只有新回复成功返回时才替换；
         # 生成失败或中途停止时不会丢失原回复，也不会误删用户消息。
-        api_messages = []
-        for m in self._conversation_messages[:idx]:
-            clean = {"role": m.get("role", "user"), "content": m.get("content", "")}
-            api_messages.append(clean)
+        api_messages = self._api_messages(idx)
+        self._pending_meta = None
 
         insert_pos = self._msg_layout.indexOf(bubble)
         if insert_pos >= 0:
@@ -1599,11 +1662,7 @@ class AIPanel(QWidget):
         self._input.setEnabled(False)
 
         self._worker = self._create_worker(api_messages)
-        self._worker.chunk_received.connect(self._on_chunk)
-        self._worker.reasoning_chunk.connect(self._on_reasoning_chunk)
-        self._worker.usage_received.connect(self._on_usage)
-        self._worker.finished.connect(self._on_finished)
-        self._worker.error_occurred.connect(self._on_error)
+        self._connect_worker(self._worker, self._on_finished, self._on_error)
         self._worker.start()
 
     def _scroll_bottom(self):
@@ -1638,6 +1697,8 @@ class AIPanel(QWidget):
         self._pending_bubble = None
         self._pending_content = ""
         self._pending_reasoning = ""
+        self._pending_meta = None
+        self._current_conv_title = ""
         self._total_prompt_tokens = 0
         self._total_completion_tokens = 0
         self._pending_is_regenerate = False
@@ -1687,15 +1748,17 @@ class AIPanel(QWidget):
         self._conversation_messages.append({"role": "user", "content": user_content})
         self._truncate_history()
 
-        api_messages = []
-        for m in self._conversation_messages:
-            clean = {"role": m.get("role", "user"), "content": m.get("content", "")}
-            api_messages.append(clean)
+        api_messages = self._api_messages()
+        user_count = sum(1 for m in self._conversation_messages
+                         if m.get("role") == "user")
+        enable_title = (user_count == 1
+                        and bool(config_manager.get("ai.deepseek_auto_title", True)))
 
         user_idx = len(self._conversation_messages) - 1
         self._add_bubble(text, True, conversation_index=user_idx)
         self._pending_content = ""
         self._pending_reasoning = ""
+        self._pending_meta = None
         self._pending_is_regenerate = False
         self._pending_regen_idx = -1
 
@@ -1714,20 +1777,34 @@ class AIPanel(QWidget):
         self._input.setEnabled(False)
         self._clear_btn.setEnabled(False)
 
-        self._worker = self._create_worker(api_messages)
-        self._worker.chunk_received.connect(self._on_chunk)
-        self._worker.reasoning_chunk.connect(self._on_reasoning_chunk)
-        self._worker.usage_received.connect(self._on_usage)
-        self._worker.finished.connect(self._on_finished)
-        self._worker.error_occurred.connect(self._on_error)
+        self._worker = self._create_worker(api_messages, enable_title=enable_title)
+        self._connect_worker(self._worker, self._on_finished, self._on_error)
         self._worker.start()
 
-    def _create_worker(self, messages: list):
+    def _create_worker(self, messages: list, enable_title: bool = False):
         worker = AIStreamWorker(messages)
         conv_id = getattr(self, "_current_conv_id", "") or None
         if conv_id:
             worker.session_id = conv_id
+        try:
+            worker.web_search = bool(self._web_btn.isChecked())
+        except Exception:
+            worker.web_search = False
+        worker.enable_title = bool(enable_title)
         return worker
+
+    def _connect_worker(self, worker, finished_slot, error_slot):
+        worker.chunk_received.connect(self._on_chunk)
+        worker.reasoning_chunk.connect(self._on_reasoning_chunk)
+        worker.usage_received.connect(self._on_usage)
+        detail_sig = getattr(worker, "usage_detail", None)
+        if detail_sig is not None:
+            detail_sig.connect(self._on_usage_detail)
+        meta_sig = getattr(worker, "meta_received", None)
+        if meta_sig is not None:
+            meta_sig.connect(self._on_meta)
+        worker.finished.connect(finished_slot)
+        worker.error_occurred.connect(error_slot)
 
     def _on_chunk(self, text: str):
         self._pending_content += text
@@ -1751,6 +1828,41 @@ class AIPanel(QWidget):
         )
         self._token_summary_label.setVisible(True)
 
+    def _on_usage_detail(self, usage):
+        prompt = int(getattr(usage, "prompt_tokens", 0) or 0)
+        completion = int(getattr(usage, "completion_tokens", 0) or 0)
+        cached = int(getattr(usage, "cached_tokens", 0) or 0)
+        reasoning = int(getattr(usage, "reasoning_tokens", 0) or 0)
+        searches = int(getattr(usage, "search_count", 0) or 0)
+        fetches = int(getattr(usage, "fetch_count", 0) or 0)
+        total = self._total_prompt_tokens + self._total_completion_tokens
+        text = f"📊 {tr('usage_summary', prompt=self._total_prompt_tokens, completion=self._total_completion_tokens, total=total)}"
+        extras = []
+        if cached:
+            extras.append(tr("usage_cached", tokens=cached))
+        if reasoning:
+            extras.append(tr("usage_reasoning", tokens=reasoning))
+        if searches or fetches:
+            extras.append(tr("usage_search", count=searches + fetches))
+        if extras:
+            text += " · " + " · ".join(extras)
+        self._token_summary_label.setText(text)
+        self._token_summary_label.setVisible(True)
+        if self._pending_bubble and hasattr(self._pending_bubble, "set_usage"):
+            try:
+                self._pending_bubble.set_usage(
+                    prompt, completion, cached=cached, reasoning=reasoning,
+                    searches=searches + fetches)
+            except TypeError:
+                pass
+
+    def _on_meta(self, meta):
+        if not isinstance(meta, dict):
+            return
+        if not isinstance(self._pending_meta, dict):
+            self._pending_meta = {}
+        self._pending_meta.update(meta)
+
     def _on_finished(self, full: str):
         self._send_btn.setVisible(True)
         self._stop_btn.setVisible(False)
@@ -1763,22 +1875,28 @@ class AIPanel(QWidget):
             if self._pending_reasoning:
                 self._pending_bubble.set_reasoning(self._pending_reasoning)
             self._pending_bubble.show_actions()
+        meta = self._pending_meta if isinstance(self._pending_meta, dict) else {}
+        title = meta.get("title", "")
         if full:
+            assistant_msg = {"role": "assistant", "content": full}
+            assistant_msg.update(self._meta_to_message_extra(meta))
             if (self._pending_is_regenerate
                     and 0 <= self._pending_regen_idx < len(self._conversation_messages)):
-                self._conversation_messages[self._pending_regen_idx] = {
-                    "role": "assistant", "content": full}
+                self._conversation_messages[self._pending_regen_idx] = assistant_msg
             else:
                 insert_idx = self._pending_bubble._conversation_index if self._pending_bubble else -1
                 if 0 <= insert_idx <= len(self._conversation_messages):
-                    self._conversation_messages.insert(insert_idx, {"role": "assistant", "content": full})
+                    self._conversation_messages.insert(insert_idx, assistant_msg)
                 else:
-                    self._conversation_messages.append(
-                        {"role": "assistant", "content": full}
-                    )
+                    self._conversation_messages.append(assistant_msg)
+        if title:
+            self._current_conv_title = str(title)
+            if self._showing_history:
+                self._refresh_history_list()
         self._pending_bubble = None
         self._pending_content = ""
         self._pending_reasoning = ""
+        self._pending_meta = None
         self._pending_is_regenerate = False
         self._pending_regen_idx = -1
         self._save_current_conversation()
@@ -1801,6 +1919,7 @@ class AIPanel(QWidget):
         self._pending_bubble = None
         self._pending_content = ""
         self._pending_reasoning = ""
+        self._pending_meta = None
 
     def _delete_message(self, bubble):
         idx = bubble._conversation_index
@@ -1902,13 +2021,18 @@ class AIPanel(QWidget):
             self._worker.stop()
             self._worker.quit()
             if not self._worker.wait(200):
-                for sig in (
+                signals = [
                     self._worker.chunk_received,
                     self._worker.reasoning_chunk,
                     self._worker.usage_received,
                     self._worker.finished,
                     self._worker.error_occurred,
-                ):
+                ]
+                for attr in ("usage_detail", "meta_received"):
+                    sig = getattr(self._worker, attr, None)
+                    if sig is not None:
+                        signals.append(sig)
+                for sig in signals:
                     try:
                         sig.disconnect()
                     except (TypeError, RuntimeError):
@@ -1937,6 +2061,7 @@ class AIPanel(QWidget):
         self._pending_bubble = None
         self._pending_content = ""
         self._pending_reasoning = ""
+        self._pending_meta = None
         self._pending_is_regenerate = False
         self._pending_regen_idx = -1
 

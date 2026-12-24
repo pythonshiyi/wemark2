@@ -418,5 +418,15 @@
   "settings_context_tip": "发送给 AI 的文档上下文最大字符数，超出部分自动截断",
   "settings_request_timeout": "请求超时：",
   "settings_request_timeout_suffix": " 秒",
-  "settings_request_timeout_tip": "单次 AI 请求等待时间，推理模型较慢时可适当调大"
+  "settings_request_timeout_tip": "单次 AI 请求等待时间，推理模型较慢时可适当调大",
+  "settings_reasoning_low": "low（快速）",
+  "settings_deepseek_auto_title": "自动生成会话标题（DeepSeek）",
+  "settings_deepseek_auto_title_tip": "每段对话首次请求附带 title 参数，自动生成简短标题并写入历史记录",
+  "settings_deepseek_safety": "开启内容安全审核（DeepSeek）",
+  "settings_deepseek_safety_tip": "开启后对模型输入与输出进行基础风控审核（safety_check: high），可能增加少量 token 用量",
+  "ai_web_search": "联网",
+  "ai_web_search_tip": "开启 DeepSeek 联网搜索与链接阅读（deepseek_web_search / deepseek_read_url），仅 DeepSeek 官方接口生效",
+  "usage_cached": "缓存 {tokens:,}",
+  "usage_reasoning": "推理 {tokens:,}",
+  "usage_search": "搜索 {count} 次"
 }

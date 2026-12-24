@@ -105,7 +105,7 @@ class SettingsDialog(QDialog):
         model_row.setSpacing(6)
         self._ai_model = QComboBox()
         self._ai_model.setEditable(True)
-        self._ai_model.addItem("deepseek-v4-flash", "deepseek-v4-flash")
+        self._ai_model.addItem("deepseek-flash", "deepseek-flash")
         self._ai_model.addItem("deepseek-v4-pro", "deepseek-v4-pro")
         model_row.addWidget(self._ai_model, 1)
         self._fetch_models_btn = QPushButton(tr("settings_fetch_models"))
@@ -122,6 +122,7 @@ class SettingsDialog(QDialog):
 
         params, pl = self._form_group(tr("settings_group_params"))
         self._ai_reasoning = QComboBox()
+        self._ai_reasoning.addItem(tr("settings_reasoning_low"), "low")
         self._ai_reasoning.addItem(tr("settings_reasoning_high"), "high")
         self._ai_reasoning.addItem(tr("settings_reasoning_max"), "max")
         pl.addRow(tr("settings_reasoning_label"), self._ai_reasoning)
@@ -135,6 +136,15 @@ class SettingsDialog(QDialog):
         self._ai_thinking_hint.setWordWrap(True)
         pl.addRow("", self._ai_thinking_hint)
         self._ai_thinking.toggled.connect(self._on_thinking_toggled)
+
+        self._ai_auto_title = QCheckBox(tr("settings_deepseek_auto_title"))
+        self._ai_auto_title.setToolTip(tr("settings_deepseek_auto_title_tip"))
+        self._ai_auto_title.setChecked(True)
+        pl.addRow("", self._ai_auto_title)
+
+        self._ai_safety = QCheckBox(tr("settings_deepseek_safety"))
+        self._ai_safety.setToolTip(tr("settings_deepseek_safety_tip"))
+        pl.addRow("", self._ai_safety)
 
         self._ai_temp = QDoubleSpinBox()
         self._ai_temp.setRange(0.0, 2.0)
@@ -151,7 +161,7 @@ class SettingsDialog(QDialog):
         self._ai_max_tokens = QSpinBox()
         self._ai_max_tokens.setRange(256, 384000)
         self._ai_max_tokens.setSingleStep(1024)
-        self._ai_max_tokens.setValue(4096)
+        self._ai_max_tokens.setValue(16384)
         self._ai_max_tokens.setToolTip(tr("settings_max_tokens_tip"))
         pl.addRow("Max Tokens:", self._ai_max_tokens)
 
@@ -363,7 +373,7 @@ class SettingsDialog(QDialog):
         self._ai_key.setText(c.get("ai.api_key", ""))
         self._ai_url.setText(c.get("ai.base_url", "https://api.deepseek.com"))
 
-        model = c.get("ai.model", "deepseek-v4-flash")
+        model = c.get("ai.model", "deepseek-flash")
         midx = self._ai_model.findData(model)
         if midx >= 0:
             self._ai_model.setCurrentIndex(midx)
@@ -381,9 +391,12 @@ class SettingsDialog(QDialog):
             self._ai_reasoning.setCurrentIndex(eidx)
 
         self._ai_thinking.setChecked(c.get("ai.thinking_enabled", True))
+        self._ai_auto_title.setChecked(c.get("ai.deepseek_auto_title", True))
+        self._ai_safety.setChecked(
+            str(c.get("ai.deepseek_safety_check", "low")).lower() == "high")
         self._ai_temp.setValue(c.get("ai.temperature", 1.3))
         self._ai_top_p.setValue(c.get("ai.top_p", 1.0))
-        self._ai_max_tokens.setValue(c.get("ai.max_tokens", 4096))
+        self._ai_max_tokens.setValue(c.get("ai.max_tokens", 16384))
         self._ai_max_turns.setValue(c.get("ai.max_conversation_turns", 20))
         self._ai_context_max.setValue(int(c.get("ai.context_max_chars", 12000) or 12000))
         self._ai_timeout.setValue(int(c.get("ai.request_timeout", 120) or 120))
@@ -449,9 +462,11 @@ class SettingsDialog(QDialog):
             "ai": {
                 "api_key": self._ai_key.text().strip(),
                 "base_url": self._ai_url.text().strip(),
-                "model": self._ai_model.currentText().strip() or "deepseek-v4-flash",
+                "model": self._ai_model.currentText().strip() or "deepseek-flash",
                 "reasoning_effort": self._ai_reasoning.currentData(),
                 "thinking_enabled": self._ai_thinking.isChecked(),
+                "deepseek_auto_title": self._ai_auto_title.isChecked(),
+                "deepseek_safety_check": "high" if self._ai_safety.isChecked() else "low",
                 "temperature": self._ai_temp.value(),
                 "top_p": self._ai_top_p.value(),
                 "max_tokens": self._ai_max_tokens.value(),
@@ -543,7 +558,7 @@ class SettingsDialog(QDialog):
         QApplication.setOverrideCursor(QCursor(_Qt.WaitCursor))
         QApplication.processEvents()
         try:
-            model = self._ai_model.currentText().strip() or "deepseek-v4-flash"
+            model = self._ai_model.currentText().strip() or "deepseek-flash"
             thinking = self._ai_thinking.isChecked()
             cfg = {
                 "api_key": api_key.strip(),

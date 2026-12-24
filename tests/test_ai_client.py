@@ -6,6 +6,7 @@ import pytest
 from core.ai_client import (
     AIClient, UsageInfo, ChatResponse, RETRYABLE_STATUS,
     normalize_base_url, alternate_base_url, request_headers,
+    is_deepseek_base_url, map_deepseek_effort, _parse_usage,
 )
 
 
@@ -557,3 +558,180 @@ class TestOpenAICompatibleAdaptation:
             AIClient({"api_key": "sk-test", "base_url": "https://api.example.com",
                       "request_timeout": 240})
             assert mock_create.call_args.kwargs["timeout"] == 240.0
+
+
+class TestDeepSeekNativeSupport:
+    def _client(self, **overrides):
+        cfg = {
+            "api_key": "sk-test",
+            "base_url": "https://api.deepseek.com",
+            "model": "deepseek-flash",
+            "api_mode": "chat_completions",
+            "thinking_enabled": True,
+            "reasoning_effort": "high",
+            "max_tokens": 16384,
+        }
+        cfg.update(overrides)
+        c = AIClient(cfg)
+        c._client = MagicMock()
+        return c
+
+    def test_detects_deepseek_urls_and_maps_effort(self):
+        assert is_deepseek_base_url("https://api.deepseek.com")
+        assert is_deepseek_base_url("https://api.deepseek.com/v1/")
+        assert not is_deepseek_base_url("https://api.openai.com/v1")
+        assert map_deepseek_effort("minimal", True) == "low"
+        assert map_deepseek_effort("medium", True) == "high"
+        assert map_deepseek_effort("xhigh", True) == "high"
+        assert map_deepseek_effort("ultra", True) == "max"
+        assert map_deepseek_effort("max", False) == "none"
+
+    def test_chat_thinking_enabled_uses_thinking_and_mapped_effort(self):
+        c = self._client(reasoning_effort="medium")
+        c._client.chat.completions.create.return_value = _chat_response("ok", "think")
+        resp = c.chat([{"role": "user", "content": "hi"}])
+        assert resp.content == "ok" and resp.reasoning_content == "think"
+        kwargs = c._client.chat.completions.create.call_args.kwargs
+        assert kwargs["extra_body"]["thinking"] == {"type": "enabled"}
+        assert kwargs["reasoning_effort"] == "high"
+        assert "temperature" not in kwargs
+        assert kwargs["max_tokens"] == 16384
+        assert "stream_options" not in kwargs
+
+    def test_chat_thinking_disabled_sends_disabled_and_temperature(self):
+        c = self._client(thinking_enabled=False)
+        c._client.chat.completions.create.return_value = _chat_response("ok")
+        c.chat([{"role": "user", "content": "hi"}])
+        kwargs = c._client.chat.completions.create.call_args.kwargs
+        assert kwargs["extra_body"]["thinking"] == {"type": "disabled"}
+        assert "reasoning_effort" not in kwargs
+        assert kwargs["temperature"] == c._temperature
+
+    def test_responses_maps_deepseek_reasoning_effort(self):
+        c = self._client(api_mode="responses", reasoning_effort="ultra")
+        c._client.responses.create.return_value = _responses_response("ok", "think")
+        resp = c.chat([{"role": "user", "content": "hi"}])
+        assert resp.content == "ok"
+        kwargs = c._client.responses.create.call_args.kwargs
+        assert kwargs["reasoning"] == {"effort": "max"}
+        assert "temperature" not in kwargs
+        assert kwargs["max_output_tokens"] == c._max_tokens
+
+    def test_web_search_uses_chat_completions_with_deepseek_tools(self):
+        c = self._client(api_mode="auto")
+        msg = SimpleNamespace(
+            content="答案", reasoning_content="思考",
+            server_tool_calls=[{"type": "deepseek_read_url", "kind": "read_link"}],
+            annotations=[{"type": "url_citation"}],
+        )
+        c._client.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=msg)],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        )
+        resp = c.chat([{"role": "user", "content": "总结这个链接"}], web_search=True)
+        assert c._client.responses.create.call_count == 0
+        kwargs = c._client.chat.completions.create.call_args.kwargs
+        types = [t["type"] for t in kwargs["tools"]]
+        assert "deepseek_web_search" in types and "deepseek_read_url" in types
+        assert resp.server_tool_calls == [{"type": "deepseek_read_url", "kind": "read_link"}]
+        assert resp.annotations == [{"type": "url_citation"}]
+
+    def test_stream_emits_title_tool_calls_annotations_and_reasoning_meta(self):
+        c = self._client()
+        chunks = [
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(
+                reasoning_content="why", reasoning_details=None, content=None))]),
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(
+                reasoning_content=None, content="答复"))]),
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(
+                reasoning_content=None, content=None,
+                server_tool_calls=[{"type": "deepseek_web_search", "kind": "search"}],
+                annotations=[{"type": "url_citation"}],
+                title="自动标题"))], usage=SimpleNamespace(
+                    prompt_tokens=20, completion_tokens=10, total_tokens=30)),
+        ]
+        c._client.chat.completions.create.return_value = _FakeStream(chunks)
+        items = list(c.chat([{"role": "user", "content": "hi"}],
+                            stream=True, web_search=True))
+        assert {"delta_reasoning": "why"} in items
+        assert {"delta_content": "答复"} in items
+        meta = next(i["_meta"] for i in items if "_meta" in i)
+        assert meta["title"] == "自动标题"
+        assert meta["server_tool_calls"][0]["type"] == "deepseek_web_search"
+        assert meta["annotations"][0]["type"] == "url_citation"
+        assert meta["reasoning_content"] == "why"
+
+    def test_title_safety_json_and_user_id_options(self):
+        c = self._client(deepseek_safety_check="high")
+        c._client.chat.completions.create.return_value = _chat_response("{}")
+        c.chat([{"role": "user", "content": "hi"}], enable_title=True,
+               response_format="json_object", stop=["END"], user_id="user_1")
+        kwargs = c._client.chat.completions.create.call_args.kwargs
+        assert kwargs["title"] == {"enabled": True}
+        assert kwargs["safety_check"] == {"level": "high"}
+        assert kwargs["response_format"] == {"type": "json_object"}
+        assert kwargs["stop"] == ["END"]
+        assert kwargs["user_id"] == "user_1"
+
+    def test_title_from_non_stream_response(self):
+        c = self._client()
+        response = _chat_response("ok")
+        response.title = "会话标题"
+        c._client.chat.completions.create.return_value = response
+        resp = c.chat([{"role": "user", "content": "hi"}], enable_title=True)
+        assert resp.title == "会话标题"
+
+    def test_parse_deepseek_usage_details(self):
+        u = SimpleNamespace(
+            prompt_tokens=100, completion_tokens=50, total_tokens=150,
+            prompt_cache_hit_tokens=60, prompt_cache_miss_tokens=40,
+            completion_tokens_details=SimpleNamespace(reasoning_tokens=30),
+            server_tool_use=SimpleNamespace(tool_search=2, tool_fetch=1),
+        )
+        parsed = _parse_usage(u)
+        assert parsed.cached_tokens == 60
+        assert parsed.cache_miss_tokens == 40
+        assert parsed.reasoning_tokens == 30
+        assert parsed.search_count == 2 and parsed.fetch_count == 1
+
+    def test_fim_complete_uses_beta_endpoint(self):
+        c = self._client()
+        beta = MagicMock()
+        beta.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(text="    return 1")])
+        with patch("core.ai_client.create_openai_client", return_value=beta) as mock_create:
+            text = c.fim_complete("def f():", suffix="\nprint(f())", max_tokens=64)
+            assert text == "    return 1"
+            assert mock_create.call_args.args[1] == "https://api.deepseek.com/beta"
+            kwargs = beta.completions.create.call_args.kwargs
+            assert kwargs["prompt"] == "def f():"
+            assert kwargs["suffix"] == "\nprint(f())"
+            assert kwargs["max_tokens"] == 64
+
+    def test_prefix_continue_uses_beta_and_prefix_flag(self):
+        c = self._client(thinking_enabled=False, reasoning_effort="low")
+        beta = MagicMock()
+        msg = SimpleNamespace(content="    return 1", reasoning_content="")
+        beta.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=msg)])
+        with patch("core.ai_client.create_openai_client", return_value=beta) as mock_create:
+            resp = c.prefix_continue([
+                {"role": "user", "content": "write f"},
+                {"role": "assistant", "content": "def f():\n"},
+            ], max_tokens=128, stop=["END"])
+            assert resp.content == "    return 1"
+            assert mock_create.call_args.args[1] == "https://api.deepseek.com/beta"
+            kwargs = beta.chat.completions.create.call_args.kwargs
+            assert kwargs["messages"][-1]["prefix"] is True
+            assert kwargs["extra_body"]["thinking"] == {"type": "disabled"}
+            assert kwargs["stop"] == ["END"]
+
+    def test_prefix_continue_requires_assistant_last_message(self):
+        c = self._client()
+        with pytest.raises(ValueError, match="assistant"):
+            c.prefix_continue([{"role": "user", "content": "hi"}])
+
+    def test_deepseek_client_exposes_capabilities(self):
+        c = self._client()
+        assert c.is_deepseek is True
+        assert c.supports_web_search is True

@@ -418,5 +418,15 @@
   "settings_context_tip": "Maximum document characters sent to AI; longer content is truncated.",
   "settings_request_timeout": "Request timeout:",
   "settings_request_timeout_suffix": " s",
-  "settings_request_timeout_tip": "How long to wait for one AI request; increase it for slower reasoning models."
+  "settings_request_timeout_tip": "How long to wait for one AI request; increase it for slower reasoning models.",
+  "settings_reasoning_low": "low (fast)",
+  "settings_deepseek_auto_title": "Auto-generate conversation titles (DeepSeek)",
+  "settings_deepseek_auto_title_tip": "Send the title parameter on the first request of a conversation and store the generated title in history.",
+  "settings_deepseek_safety": "Enable content safety check (DeepSeek)",
+  "settings_deepseek_safety_tip": "Applies basic input/output moderation (safety_check: high); may add a small amount of token usage.",
+  "ai_web_search": "Web",
+  "ai_web_search_tip": "Enable DeepSeek web search and link reading (deepseek_web_search / deepseek_read_url); DeepSeek official API only",
+  "usage_cached": "cached {tokens:,}",
+  "usage_reasoning": "reasoning {tokens:,}",
+  "usage_search": "search {count}"
 }

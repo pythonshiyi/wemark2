@@ -79,6 +79,33 @@ def is_opencode_base_url(base_url: str) -> bool:
     return host == "opencode.ai" or host.endswith(".opencode.ai")
 
 
+def is_deepseek_base_url(base_url: str) -> bool:
+    """判断是否为 DeepSeek 官方 API（用于启用 DeepSeek 原生扩展能力）。"""
+    try:
+        host = (urlparse(normalize_base_url(base_url or "")).hostname or "").lower()
+    except Exception:
+        return False
+    return host == "deepseek.com" or host.endswith(".deepseek.com")
+
+
+def map_deepseek_effort(effort: Optional[str], enabled: bool = True) -> str:
+    """按 DeepSeek 文档映射思考强度到 low/high/max/none。"""
+    if not enabled:
+        return "none"
+    value = str(effort or "high").strip().lower()
+    mapping = {
+        "none": "none",
+        "minimal": "low",
+        "low": "low",
+        "medium": "high",
+        "high": "high",
+        "xhigh": "high",
+        "max": "max",
+        "ultra": "max",
+    }
+    return mapping.get(value, "high")
+
+
 def is_openrouter_base_url(base_url: str) -> bool:
     try:
         host = (urlparse(base_url or "").hostname or "").lower()
@@ -116,13 +143,22 @@ def create_openai_client(api_key: str, base_url: str, timeout: float = 60.0,
     )
 
 
+_UNSET = object()
+
+
 def _attr(obj: Any, key: str, default: Any = None) -> Any:
-    """同时兼容对象属性与 dict 字段（不同 SDK/网关返回形式不一致）。"""
+    """同时兼容对象属性、Pydantic extra 字段与 dict 字段。"""
     if obj is None:
         return default
     if isinstance(obj, dict):
         return obj.get(key, default)
-    return getattr(obj, key, default)
+    val = getattr(obj, key, _UNSET)
+    if val is not _UNSET:
+        return val
+    extra = getattr(obj, "model_extra", None)
+    if isinstance(extra, dict) and key in extra:
+        return extra[key]
+    return default
 
 
 def _content_to_text(raw: Any) -> str:
@@ -185,6 +221,35 @@ def _reasoning_to_text(obj: Any) -> str:
     return ""
 
 
+def _to_plain(obj: Any) -> Any:
+    """把 SDK Pydantic 对象递归转换为可 JSON 序列化的纯 Python 结构。"""
+    if obj is None or isinstance(obj, (str, int, float, bool)):
+        return obj
+    if isinstance(obj, list):
+        return [_to_plain(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _to_plain(v) for k, v in obj.items()}
+    dump = getattr(obj, "model_dump", None)
+    if callable(dump):
+        try:
+            dumped = _to_plain(dump())
+            if isinstance(dumped, dict):
+                extra = getattr(obj, "model_extra", None)
+                if isinstance(extra, dict):
+                    for k, v in extra.items():
+                        dumped.setdefault(k, _to_plain(v))
+            return dumped
+        except Exception:
+            pass
+    if hasattr(obj, "__dict__"):
+        try:
+            return {k: _to_plain(v) for k, v in vars(obj).items()
+                    if not k.startswith("_")}
+        except Exception:
+            pass
+    return obj
+
+
 def _parse_usage(u: Any) -> Optional["UsageInfo"]:
     if u is None:
         return None
@@ -197,24 +262,59 @@ def _parse_usage(u: Any) -> Optional["UsageInfo"]:
     total = _attr(u, "total_tokens", None)
     if total is None:
         total = prompt + completion
-    return UsageInfo(prompt_tokens=prompt, completion_tokens=completion,
-                     total_tokens=total)
+    prompt_details = (_attr(u, "prompt_tokens_details", None)
+                      or _attr(u, "input_tokens_details", None))
+    completion_details = (_attr(u, "completion_tokens_details", None)
+                          or _attr(u, "output_tokens_details", None))
+    cached = _attr(u, "prompt_cache_hit_tokens", None)
+    if cached is None:
+        cached = _attr(prompt_details, "cached_tokens", 0)
+    cache_miss = _attr(u, "prompt_cache_miss_tokens", 0)
+    reasoning = _attr(completion_details, "reasoning_tokens", 0)
+    safety = _attr(completion_details, "safety_tokens", 0)
+    tool_use = _attr(u, "server_tool_use", None)
+    searches = (_attr(tool_use, "tool_search", None)
+                if _attr(tool_use, "tool_search", None) is not None
+                else _attr(tool_use, "web_search_requests", 0))
+    fetches = (_attr(tool_use, "tool_fetch", None)
+               if _attr(tool_use, "tool_fetch", None) is not None
+               else _attr(tool_use, "web_fetch_requests", 0))
+    return UsageInfo(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=total,
+        cached_tokens=int(cached or 0),
+        cache_miss_tokens=int(cache_miss or 0),
+        reasoning_tokens=int(reasoning or 0),
+        safety_tokens=int(safety or 0),
+        search_count=int(searches or 0),
+        fetch_count=int(fetches or 0),
+    )
 
 
 @dataclass
 class UsageInfo:
-    """Token 用量信息。"""
+    """Token 用量信息（含 DeepSeek 缓存、推理与联网工具统计）。"""
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    cached_tokens: int = 0
+    cache_miss_tokens: int = 0
+    reasoning_tokens: int = 0
+    safety_tokens: int = 0
+    search_count: int = 0
+    fetch_count: int = 0
 
 
 @dataclass
 class ChatResponse:
-    """非流式聊天响应，包含主内容、思考过程和用量。"""
+    """非流式聊天响应，包含主内容、思考过程、标题、工具信息与用量。"""
     content: str
     reasoning_content: str = ""
     usage: Optional[UsageInfo] = None
+    title: str = ""
+    server_tool_calls: Optional[list] = None
+    annotations: Optional[list] = None
 
 
 class AIClient:
@@ -234,6 +334,10 @@ class AIClient:
         self._timeout = 120.0
         self._custom_headers: dict = {}
         self._opencode_request = False
+        self._is_deepseek = False
+        self._deepseek_safety = "low"
+        self._user_id = ""
+        self._model = "deepseek-flash"
         self._init_client()
 
     def _init_client(self):
@@ -257,12 +361,20 @@ class AIClient:
         custom_headers = cfg.get("custom_headers", {})
         self._custom_headers = dict(custom_headers) if isinstance(custom_headers, dict) else {}
         self._opencode_request = is_opencode_base_url(base_url)
-        self._model = (cfg.get("model", "") or "deepseek-v4-flash").strip()
+        provider = str(cfg.get("provider", "auto") or "auto").strip().lower()
+        self._is_deepseek = (
+            is_deepseek_base_url(base_url)
+            or provider == "deepseek"
+        )
+        self._deepseek_safety = str(
+            cfg.get("deepseek_safety_check", "low") or "low").strip().lower()
+        self._user_id = str(cfg.get("user_id", "") or "").strip()
+        self._model = (cfg.get("model", "") or "deepseek-flash").strip()
         self._temperature = cfg.get("temperature", 1.3)
         self._top_p = cfg.get("top_p", 1.0)
         self._reasoning_effort = cfg.get("reasoning_effort", "high")
         self._thinking_enabled = cfg.get("thinking_enabled", True)
-        self._max_tokens = cfg.get("max_tokens", 4096)
+        self._max_tokens = cfg.get("max_tokens", 16384)
         mode = str(cfg.get("api_mode", "auto") or "auto").strip().lower()
         if mode not in ("auto", "responses", "chat_completions"):
             mode = "auto"
@@ -303,6 +415,14 @@ class AIClient:
     @property
     def api_mode(self) -> str:
         return self._api_mode
+
+    @property
+    def is_deepseek(self) -> bool:
+        return self._is_deepseek
+
+    @property
+    def supports_web_search(self) -> bool:
+        return self._is_deepseek
 
     def reload(self):
         # 保留显式传入的配置（用于临时连接测试）；否则重新读取全局配置
@@ -471,6 +591,17 @@ class AIClient:
                 self._quirks.add("no_stream_options")
                 handled.add("stream_options")
                 changed = True
+            extra_body = kwargs.get("extra_body")
+            if (isinstance(extra_body, dict) and "thinking" in extra_body
+                    and "thinking" in msg):
+                extra_body = dict(extra_body)
+                extra_body.pop("thinking", None)
+                if extra_body:
+                    kwargs["extra_body"] = extra_body
+                else:
+                    kwargs.pop("extra_body", None)
+                self._quirks.add("no_thinking")
+                changed = True
             if "max_completion_tokens" in msg and "max_tokens" in kwargs:
                 kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
                 self._quirks.add("max_completion_tokens")
@@ -489,7 +620,8 @@ class AIClient:
                 changed = True
         known = ("temperature", "top_p", "max_tokens", "max_completion_tokens",
                  "max_output_tokens", "reasoning", "stream_options",
-                 "reasoning_effort")
+                 "reasoning_effort", "response_format", "title",
+                 "safety_check")
         for key in known:
             if key in handled or key not in kwargs:
                 continue
@@ -524,6 +656,14 @@ class AIClient:
         thinking_enabled: bool = None,
         max_tokens: int = None,
         session_id: str = None,
+        web_search: bool = None,
+        enable_title: bool = False,
+        response_format=None,
+        stop=None,
+        tools=None,
+        tool_choice=None,
+        safety_check: str = None,
+        user_id: str = None,
     ) -> Union[ChatResponse, Generator]:
         if self._active_client() is None:
             raise RuntimeError("AI 客户端未配置，请在设置中填写 API Key")
@@ -532,16 +672,33 @@ class AIClient:
         effort = reasoning_effort if reasoning_effort is not None else self._reasoning_effort
         think = thinking_enabled if thinking_enabled is not None else self._thinking_enabled
         mt = max_tokens if max_tokens is not None else self._max_tokens
+        use_web = bool(web_search)
+        if safety_check is None:
+            safety_level = self._deepseek_safety
+        else:
+            safety_level = str(safety_check or "low").strip().lower()
+        uid = user_id if user_id is not None else self._user_id
 
         api_mode = self._api_mode
         prefer_chat = self._auto_prefer_chat
-
-        if api_mode == "chat_completions" or (api_mode == "auto" and prefer_chat):
-            return self._chat_completions(messages, stream, temp, think, mt, session_id)
+        force_chat = (
+            self._is_deepseek and use_web and api_mode in ("auto", "responses")
+        )
+        if (api_mode == "chat_completions" or force_chat
+                or (api_mode == "auto" and prefer_chat)):
+            return self._chat_completions(
+                messages, stream, temp, think, mt, session_id,
+                effort=effort, web_search=use_web, enable_title=enable_title,
+                response_format=response_format, stop=stop, tools=tools,
+                tool_choice=tool_choice, safety_check=safety_level,
+                user_id=uid)
 
         try:
             return self._chat_responses(
-                messages, stream, temp, effort, think, mt, session_id)
+                messages, stream, temp, effort, think, mt, session_id,
+                enable_title=enable_title, response_format=response_format,
+                tools=tools, tool_choice=tool_choice,
+                safety_check=safety_level, user_id=uid)
         except Exception as e:
             status = self._extract_status(e)
             if api_mode == "auto" and self._should_fallback_to_chat(e, status):
@@ -552,27 +709,52 @@ class AIClient:
                 with self._lock:
                     self._auto_prefer_chat = True
                 return self._chat_completions(
-                    messages, stream, temp, think, mt, session_id)
+                    messages, stream, temp, think, mt, session_id,
+                    effort=effort, web_search=use_web,
+                    enable_title=enable_title,
+                    response_format=response_format, stop=stop, tools=tools,
+                    tool_choice=tool_choice, safety_check=safety_level,
+                    user_id=uid)
             raise
 
     # ── Responses API ──────────────────────────────────────────────
 
     def _chat_responses(self, messages, stream, temp, effort, think, mt,
-                        session_id=None):
+                        session_id=None, enable_title=False,
+                        response_format=None, tools=None, tool_choice=None,
+                        safety_check="low", user_id=""):
         kwargs = dict(
             model=self._model,
             input=messages,
             stream=stream,
             extra_headers=self._request_headers(session_id),
         )
-        if "no_temperature" not in self._quirks:
+        if "no_temperature" not in self._quirks and not (self._is_deepseek and think):
             kwargs["temperature"] = temp
         if "no_top_p" not in self._quirks:
             kwargs["top_p"] = self._top_p
         if "no_max_output_tokens" not in self._quirks:
             kwargs["max_output_tokens"] = mt
         if "no_reasoning" not in self._quirks:
-            kwargs["reasoning"] = {"effort": effort if think else "none"}
+            if self._is_deepseek:
+                kwargs["reasoning"] = {"effort": map_deepseek_effort(effort, think)}
+            else:
+                kwargs["reasoning"] = {"effort": effort if think else "none"}
+        if tools:
+            kwargs["tools"] = list(tools)
+            if tool_choice is not None:
+                kwargs["tool_choice"] = tool_choice
+        if response_format:
+            fmt = ({"type": response_format} if isinstance(response_format, str)
+                   else dict(response_format))
+            kwargs["text"] = {"format": fmt}
+        if self._is_deepseek:
+            if safety_check == "high":
+                kwargs["safety_check"] = {"level": "high"}
+            if enable_title:
+                kwargs["title"] = {"enabled": True}
+            if user_id:
+                kwargs["user"] = user_id
         response = self._call_adaptive("responses", kwargs, session_id)
         if stream:
             return self._stream_response(response)
@@ -601,14 +783,17 @@ class AIClient:
                 text = _attr(part, "text", None)
                 if text:
                     reasoning += text
+        title = _attr(response, "title", "") or ""
         return ChatResponse(
             content=content or "",
             reasoning_content=reasoning,
             usage=_parse_usage(_attr(response, "usage", None)),
+            title=str(title) if title else "",
         )
 
     def _stream_response(self, response) -> Generator[dict, None, None]:
         final_usage = None
+        final_title = ""
         try:
             for event in response:
                 event_type = getattr(event, "type", "") or ""
@@ -630,6 +815,9 @@ class AIClient:
                     usage = _parse_usage(_attr(resp, "usage", None))
                     if usage is not None:
                         final_usage = usage
+                    title = _attr(resp, "title", "") or ""
+                    if title:
+                        final_title = str(title)
                 elif event_type == "response.failed":
                     resp = getattr(event, "response", None)
                     error = getattr(resp, "error", None) if resp is not None else None
@@ -639,6 +827,8 @@ class AIClient:
                     error = getattr(event, "error", None) or getattr(event, "message", None)
                     if error is not None:
                         raise RuntimeError(f"API error: {error}")
+            if final_title:
+                yield {"_meta": {"title": final_title}}
             if final_usage:
                 yield {"_usage": final_usage}
         finally:
@@ -650,14 +840,18 @@ class AIClient:
     # ── Chat Completions API（兼容任意 OpenAI 兼容端点）─────────────
 
     def _chat_completions(self, messages, stream, temp, think, mt,
-                          session_id=None):
+                          session_id=None, effort="high", web_search=False,
+                          enable_title=False, response_format=None, stop=None,
+                          tools=None, tool_choice=None, safety_check="low",
+                          user_id=""):
+        ds = self._is_deepseek
         kwargs = dict(
             model=self._model,
             messages=messages,
             stream=stream,
             extra_headers=self._request_headers(session_id),
         )
-        if "no_temperature" not in self._quirks:
+        if "no_temperature" not in self._quirks and not (ds and think):
             kwargs["temperature"] = temp
         if "no_top_p" not in self._quirks:
             kwargs["top_p"] = self._top_p
@@ -668,29 +862,97 @@ class AIClient:
                 kwargs["max_tokens"] = mt
         if stream and "no_stream_options" not in self._quirks:
             kwargs["stream_options"] = {"include_usage": True}
+        if stop is not None:
+            kwargs["stop"] = stop
+        if response_format:
+            kwargs["response_format"] = (
+                {"type": response_format} if isinstance(response_format, str)
+                else dict(response_format))
+
+        tool_list = list(tools) if tools else []
+        if ds and web_search:
+            existing = {str(t.get("type")) for t in tool_list
+                        if isinstance(t, dict)}
+            if "deepseek_web_search" not in existing:
+                tool_list.append({"type": "deepseek_web_search",
+                                  "name": "deepseek_web_search"})
+            if "deepseek_read_url" not in existing:
+                tool_list.append({"type": "deepseek_read_url",
+                                  "name": "deepseek_read_url"})
+        if tool_list:
+            kwargs["tools"] = tool_list
+            if tool_choice is not None:
+                kwargs["tool_choice"] = tool_choice
+
+        if ds:
+            extra_body = dict(kwargs.get("extra_body") or {})
+            if "no_thinking" not in self._quirks:
+                extra_body["thinking"] = {
+                    "type": "enabled" if think else "disabled"}
+                kwargs["extra_body"] = extra_body
+            if think and "no_reasoning_effort" not in self._quirks:
+                kwargs["reasoning_effort"] = map_deepseek_effort(effort, True)
+            if safety_check == "high":
+                kwargs["safety_check"] = {"level": "high"}
+            if enable_title:
+                kwargs["title"] = {"enabled": True}
+            if user_id:
+                kwargs["user_id"] = user_id
+        elif user_id:
+            kwargs["user"] = user_id
+
         response = self._call_adaptive("chat", kwargs, session_id)
         if stream:
-            return self._stream_chat_response(response)
+            return self._stream_chat_response(
+                response,
+                include_reasoning_meta=(ds and bool(tool_list)))
         return self._parse_chat_response(response)
 
     @staticmethod
     def _parse_chat_response(response) -> ChatResponse:
         content = ""
         reasoning = ""
+        title = ""
+        calls = None
+        annotations = None
         choices = getattr(response, "choices", None) or []
         if choices:
-            msg = getattr(choices[0], "message", None)
+            choice = choices[0]
+            msg = getattr(choice, "message", None)
             if msg is not None:
                 content = _content_to_text(_attr(msg, "content", None))
                 reasoning = _reasoning_to_text(msg)
+                raw_calls = _attr(msg, "server_tool_calls", None)
+                if raw_calls:
+                    calls = _to_plain(raw_calls)
+                raw_ann = _attr(msg, "annotations", None)
+                if raw_ann:
+                    annotations = _to_plain(raw_ann)
+                raw_title = _attr(msg, "title", None)
+                if raw_title:
+                    title = str(raw_title)
+            choice_title = _attr(choice, "title", None)
+            if choice_title and not title:
+                title = str(choice_title)
+        top_title = _attr(response, "title", None)
+        if top_title:
+            title = str(top_title)
         return ChatResponse(
             content=content,
             reasoning_content=reasoning,
             usage=_parse_usage(_attr(response, "usage", None)),
+            title=title,
+            server_tool_calls=calls,
+            annotations=annotations,
         )
 
-    def _stream_chat_response(self, response) -> Generator[dict, None, None]:
+    def _stream_chat_response(self, response,
+                              include_reasoning_meta: bool = False) -> Generator[dict, None, None]:
         final_usage = None
+        final_title = ""
+        final_calls = None
+        final_annotations = None
+        reasoning_all = ""
         try:
             for chunk in response:
                 err = _attr(chunk, "error", None)
@@ -699,18 +961,42 @@ class AIClient:
                 u = _attr(chunk, "usage", None)
                 if u is not None:
                     final_usage = _parse_usage(u)
+                chunk_title = _attr(chunk, "title", None)
+                if chunk_title:
+                    final_title = str(chunk_title)
                 choices = _attr(chunk, "choices", None) or []
                 if not choices:
                     continue
                 delta = _attr(choices[0], "delta", None)
                 if delta is None:
                     continue
+                title_delta = _attr(delta, "title", None)
+                if title_delta:
+                    final_title = str(title_delta)
                 rc = _reasoning_to_text(delta)
                 if rc:
+                    reasoning_all += rc
                     yield {"delta_reasoning": rc}
+                calls_delta = _attr(delta, "server_tool_calls", None)
+                if calls_delta:
+                    final_calls = _to_plain(calls_delta)
+                ann_delta = _attr(delta, "annotations", None)
+                if ann_delta:
+                    final_annotations = _to_plain(ann_delta)
                 dc = _content_to_text(_attr(delta, "content", None))
                 if dc:
                     yield {"delta_content": dc}
+            meta = {}
+            if final_title:
+                meta["title"] = final_title
+            if final_calls:
+                meta["server_tool_calls"] = final_calls
+            if final_annotations:
+                meta["annotations"] = final_annotations
+            if include_reasoning_meta and reasoning_all:
+                meta["reasoning_content"] = reasoning_all
+            if meta:
+                yield {"_meta": meta}
             if final_usage:
                 yield {"_usage": final_usage}
         finally:
@@ -718,6 +1004,98 @@ class AIClient:
                 response.close()
             except Exception:
                 pass
+
+    # ── DeepSeek Beta 能力（前缀续写 / FIM）────────────────────────
+
+    def _beta_base_url(self) -> str:
+        base = normalize_base_url(self._base_url)
+        if base.endswith("/beta"):
+            return base
+        if base.endswith("/v1"):
+            base = base[:-3].rstrip("/")
+        return base + "/beta"
+
+    def prefix_continue(self, messages: list, max_tokens: int = None,
+                        stop=None, model: str = None, session_id: str = None):
+        """DeepSeek 对话前缀续写（Beta）：最后一条须为 assistant 消息。"""
+        if not messages or messages[-1].get("role") != "assistant":
+            raise ValueError("prefix_continue 要求最后一条消息为 assistant 前缀")
+        api_key = self._api_key
+        if not api_key:
+            raise RuntimeError("AI 客户端未配置，请在设置中填写 API Key")
+        beta_client = create_openai_client(
+            api_key, self._beta_base_url(), timeout=self._timeout,
+            session_id=session_id or self._session_id,
+            custom_headers=self._custom_headers)
+        msgs = [dict(m) for m in messages]
+        msgs[-1]["prefix"] = True
+        kwargs = dict(
+            model=model or self._model,
+            messages=msgs,
+            max_tokens=max_tokens or self._max_tokens,
+            extra_headers=self._request_headers(session_id),
+        )
+        if stop is not None:
+            kwargs["stop"] = stop
+        if self._is_deepseek:
+            extra_body = {}
+            if "no_thinking" not in self._quirks and "thinking" not in msgs[-1]:
+                extra_body["thinking"] = {
+                    "type": "enabled" if self._thinking_enabled else "disabled"}
+            if self._thinking_enabled and "no_reasoning_effort" not in self._quirks:
+                kwargs["reasoning_effort"] = map_deepseek_effort(
+                    self._reasoning_effort, True)
+            if extra_body:
+                kwargs["extra_body"] = extra_body
+            if self._deepseek_safety == "high":
+                kwargs["safety_check"] = {"level": "high"}
+        response = self._call_with_retry_fn(beta_client.chat.completions.create, **kwargs)
+        return self._parse_chat_response(response)
+
+    def fim_complete(self, prompt: str, suffix: str = "",
+                     max_tokens: int = 1024, model: str = None,
+                     session_id: str = None, stream: bool = False):
+        """DeepSeek FIM 补全（Beta），需要模型支持 fill-in-the-middle。"""
+        client = self._active_client()
+        if client is None:
+            raise RuntimeError("AI 客户端未配置，请在设置中填写 API Key")
+        beta_base = self._beta_base_url()
+        api_key = self._api_key
+        if not api_key:
+            raise RuntimeError("AI 客户端未配置，请在设置中填写 API Key")
+        beta_client = create_openai_client(
+            api_key, beta_base, timeout=self._timeout,
+            session_id=session_id or self._session_id,
+            custom_headers=self._custom_headers)
+        kwargs = dict(
+            model=model or self._model,
+            prompt=prompt,
+            max_tokens=max_tokens,
+            stream=stream,
+            extra_headers=self._request_headers(session_id),
+        )
+        if suffix:
+            kwargs["suffix"] = suffix
+        response = self._call_with_retry_fn(beta_client.completions.create, **kwargs)
+        if stream:
+            def _gen():
+                try:
+                    for chunk in response:
+                        choices = _attr(chunk, "choices", None) or []
+                        if choices:
+                            text = _attr(choices[0], "text", None)
+                            if text:
+                                yield text
+                finally:
+                    try:
+                        response.close()
+                    except Exception:
+                        pass
+            return _gen()
+        choices = _attr(response, "choices", None) or []
+        if not choices:
+            return ""
+        return _attr(choices[0], "text", "") or ""
 
     # ── 模型列表 ────────────────────────────────────────────────────
 

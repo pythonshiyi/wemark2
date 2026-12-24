@@ -474,6 +474,73 @@ class TestAIPanelFixes:
         assert any(a.text() == "公众号标题" for a in sub.actions())
         menu.deleteLater()
 
+    def test_send_passes_web_search_and_title_on_first_turn(self, qapp, monkeypatch):
+        import ui.ai_panel as ap_mod
+        from ui.ai_panel import AIPanel
+        monkeypatch.setattr(ap_mod, "AIStreamWorker", _FakeWorker)
+        monkeypatch.setattr(ap_mod.ai_client, "_client", object())
+        panel = AIPanel()
+        panel._web_btn.setChecked(True)
+        panel._input.setPlainText("第一问")
+        panel._send()
+        assert panel._worker.web_search is True
+        assert panel._worker.enable_title is True
+        panel._on_chunk("回答")
+        panel._on_finished("回答")
+        panel._input.setPlainText("第二问")
+        panel._send()
+        assert panel._worker.enable_title is False
+        panel._on_chunk("回答2")
+        panel._on_finished("回答2")
+
+    def test_meta_title_and_tool_metadata_are_persisted(self, qapp, monkeypatch):
+        import ui.ai_panel as ap_mod
+        from ui.ai_panel import AIPanel
+        from core import conversation_manager as cm
+        monkeypatch.setattr(ap_mod, "AIStreamWorker", _FakeWorker)
+        monkeypatch.setattr(ap_mod.ai_client, "_client", object())
+        panel = AIPanel()
+        panel._current_conv_id = "conv_meta_test"
+        panel._input.setPlainText("带联网的问题")
+        panel._send()
+        panel._on_meta({
+            "title": "自动生成的标题",
+            "server_tool_calls": [{"type": "deepseek_read_url", "kind": "read_link"}],
+            "annotations": [{"type": "url_citation"}],
+            "reasoning_content": "思考内容",
+        })
+        panel._on_chunk("最终回答")
+        panel._on_finished("最终回答")
+        assert panel._current_conv_title == "自动生成的标题"
+        last = panel._conversation_messages[-1]
+        assert last["server_tool_calls"] == [
+            {"type": "deepseek_read_url", "kind": "read_link"}]
+        assert last["reasoning_content"] == "思考内容"
+        api_msgs = panel._api_messages()
+        assert api_msgs[-1]["server_tool_calls"] == last["server_tool_calls"]
+        convs = cm.list_conversations()
+        meta_conv = next(c for c in convs if c["id"] == "conv_meta_test")
+        assert meta_conv["title"] == "自动生成的标题"
+        saved = cm.load_conversation("conv_meta_test")
+        assert saved[-1]["annotations"] == [{"type": "url_citation"}]
+
+    def test_usage_detail_enriches_token_summary(self, qapp):
+        from types import SimpleNamespace
+        from ui.ai_panel import AIPanel
+        from core.i18n import tr, load_language
+        load_language("zh-CN")
+        panel = AIPanel()
+        usage = SimpleNamespace(
+            prompt_tokens=100, completion_tokens=50, cached_tokens=60,
+            reasoning_tokens=30, search_count=2, fetch_count=1,
+        )
+        panel._on_usage(100, 50)
+        panel._on_usage_detail(usage)
+        text = panel._token_summary_label.text()
+        assert tr("usage_cached", tokens=60) in text
+        assert tr("usage_reasoning", tokens=30) in text
+        assert tr("usage_search", count=3) in text
+
 
 # ───────────────────────── tabs & settings ─────────────────────────
 
@@ -523,6 +590,8 @@ class TestTabAndSettingsFixes:
             dlg._ai_api_mode.findData("chat_completions"))
         dlg._ai_context_max.setValue(8000)
         dlg._ai_timeout.setValue(150)
+        dlg._ai_auto_title.setChecked(False)
+        dlg._ai_safety.setChecked(True)
         dlg._save()
         assert config_manager.get("editor.font_size") == 18
         assert config_manager.get("theme") == "dark"
@@ -531,6 +600,8 @@ class TestTabAndSettingsFixes:
         assert config_manager.get("ai.api_mode") == "chat_completions"
         assert config_manager.get("ai.context_max_chars") == 8000
         assert config_manager.get("ai.request_timeout") == 150
+        assert config_manager.get("ai.deepseek_auto_title") is False
+        assert config_manager.get("ai.deepseek_safety_check") == "high"
 
     def test_test_connection_uses_configured_api_mode(self, qapp, monkeypatch):
         from PySide6.QtWidgets import QMessageBox

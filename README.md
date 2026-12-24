@@ -34,9 +34,10 @@
 - **AI 技能库**：从内置 40+ 提示词与自定义提示词中按分类一键执行（公众号标题、开头钩子、排版优化、去 AI 味、精简压缩、事实核查、双语对照等）
 - **提示词管理**：内置提示词库，支持自定义预设与 🎭 角色设定（自定义人格 + 开场白）
 - **对话历史**：自动保存、搜索、重命名、删除，一键新建对话
-- **可调参数**：temperature / top_p / 思考模式 / max_tokens / 上下文轮数上限 / 上下文大小 / 请求超时
+- **可调参数**：temperature / top_p / 思考模式 / reasoning effort（low/high/max）/ max_tokens / 上下文轮数上限 / 上下文大小 / 请求超时
 - **多协议兼容**：自动优先 Responses API，失败时回退 Chat Completions，并可手动指定接口模式
 - **OpenAI 兼容自适应**：自动补全 `/v1` 路径、剥离误粘贴的完整端点、按服务报错自动降级不支持的参数（temperature / top_p / max_tokens / stream_options / reasoning）、兼容 reasoning_details 与多段 content、OpenCode / OpenRouter 专用请求头、Retry-After 退避重试
+- **DeepSeek 原生深度适配**：默认 `deepseek-flash` / `deepseek-v4-pro`；Chat Completions 原生 `thinking` 开关与 `reasoning_effort` 映射；联网搜索 / 链接阅读工具（`deepseek_web_search` / `deepseek_read_url`）及多轮工具元数据回传；`title` 自动生成会话标题；`safety_check` 内容安全审核；JSON 输出、stop、user_id；上下文硬盘缓存与推理 Token 用量统计；FIM 与对话前缀续写（Beta）接口
 
 #### 📤 公众号发布
 
@@ -69,7 +70,7 @@ python main.py
 
 ### AI 配置
 
-1. 打开「设置」（Ctrl+,），填入 API Key（默认端点 https://api.deepseek.com，模型 deepseek-v4-flash）
+1. 打开「设置」（Ctrl+,），填入 API Key（默认端点 https://api.deepseek.com，模型 deepseek-flash）
 2. 支持任意 OpenAI 兼容 API：修改 base_url 与 model 即可
 
 配置保存在 `~/.wemark2/config.json`。
@@ -100,7 +101,7 @@ pip install -r tests/requirements-test.txt
 pytest
 ```
 
-15 个测试模块覆盖：AI 客户端、渲染器、剪贴板、配置、会话管理、编辑器、大纲、模板选择、i18n、Markdown 高亮、主窗口设置联动与回归测试等（543 个用例，含 15 套模板的公众号/导出 golden 快照测试）。
+15 个测试模块覆盖：AI 客户端、渲染器、剪贴板、配置、会话管理、编辑器、大纲、模板选择、i18n、Markdown 高亮、主窗口设置联动与回归测试等（559 个用例，含 15 套模板的公众号/导出 golden 快照测试）。
 
 ---
 
@@ -126,9 +127,10 @@ pytest
 - Document-aware context with Smart / Selection / Document / Off scopes and a configurable context limit
 - AI skills library: one-click execution of 40+ built-in and custom prompts by category (WeChat headlines, opening hooks, layout polish, de-AI rewrite, shortening, fact check, bilingual output, etc.)
 - Prompt presets, custom prompts, and 🎭 character roles (persona + greeting)
-- Conversation history with search / rename / delete; configurable temperature, top_p, reasoning, context-turn limits, context size and request timeout
+- Conversation history with search / rename / delete; configurable temperature, top_p, reasoning (low/high/max), context-turn limits, context size and request timeout
 - Multi-protocol compatibility: Responses API first with automatic Chat Completions fallback, plus a manual API mode override
 - Adaptive OpenAI compatibility: `/v1` path fallback, stripping pasted endpoint suffixes, automatic downgrade of unsupported parameters (temperature / top_p / max_tokens / stream_options / reasoning), reasoning_details and multi-part content parsing, OpenCode / OpenRouter headers, and Retry-After aware retries
+- DeepSeek native integration: defaults to `deepseek-flash` / `deepseek-v4-pro`; native `thinking` switch and `reasoning_effort` mapping; web search / link reading tools (`deepseek_web_search` / `deepseek_read_url`) with multi-turn metadata; auto-generated conversation titles via `title`; `safety_check`; JSON output, stop, user_id; context-cache and reasoning token usage stats; FIM and prefix completion (Beta) APIs
 
 **WeChat Publishing**
 - One-click copy of WeChat rich text (Ctrl+Shift+C) — inline styles, paste-ready
@@ -147,7 +149,7 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Open Settings (Ctrl+,) and enter your API Key (defaults to https://api.deepseek.com, model deepseek-v4-flash; any OpenAI-compatible base URL and model works). Config is stored at `~/.wemark2/config.json`.
+Open Settings (Ctrl+,) and enter your API Key (defaults to https://api.deepseek.com, model deepseek-flash; any OpenAI-compatible base URL and model works). Config is stored at `~/.wemark2/config.json`.
 
 ### Tech Stack
 
@@ -160,7 +162,7 @@ pip install -r tests/requirements-test.txt
 pytest
 ```
 
-15 test modules cover the AI client, renderer, clipboard, config, conversation manager, editor, outline, template selector, i18n, Markdown highlighting, main-window settings wiring, and regression cases (543 test cases, including golden snapshot tests for WeChat/export output of all 15 templates).
+15 test modules cover the AI client, renderer, clipboard, config, conversation manager, editor, outline, template selector, i18n, Markdown highlighting, main-window settings wiring, and regression cases (559 test cases, including golden snapshot tests for WeChat/export output of all 15 templates).
 
 ---
 
