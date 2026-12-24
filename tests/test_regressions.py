@@ -403,6 +403,76 @@ class TestAIPanelFixes:
         panel._on_copy("clip-text")
         assert QApplication.clipboard().text() == "clip-text"
 
+    def test_context_collect_modes_and_truncation(self, qapp):
+        from ui.ai_panel import AIPanel
+        panel = AIPanel()
+        panel.set_context_getter(lambda: "选中文本")
+        panel.set_document_getter(lambda: "文档内容" * 300)
+        kind, text, truncated = panel._collect_context()
+        assert kind == "selected" and text == "选中文本" and truncated is False
+        combo = panel._context_scope_combo
+        combo.setCurrentIndex(combo.findData("document"))
+        assert config_manager.get("ai.context_scope") == "document"
+        config_manager.set("ai.context_max_chars", 600)
+        kind, text, truncated = panel._collect_context()
+        assert kind == "document" and truncated is True and len(text) == 600
+        combo.setCurrentIndex(combo.findData("off"))
+        assert panel._collect_context() == ("", "", False)
+        combo.setCurrentIndex(combo.findData("selection"))
+        panel.set_context_getter(lambda: "")
+        assert panel._collect_context() == ("", "", False)
+
+    def test_send_includes_document_context_without_selection(self, qapp, monkeypatch):
+        import ui.ai_panel as ap_mod
+        from ui.ai_panel import AIPanel
+        monkeypatch.setattr(ap_mod, "AIStreamWorker", _FakeWorker)
+        monkeypatch.setattr(ap_mod.ai_client, "_client", object())
+        panel = AIPanel()
+        panel.set_context_getter(lambda: "")
+        panel.set_document_getter(lambda: "# 文档标题\n\n正文内容")
+        panel._context_scope_combo.setCurrentIndex(
+            panel._context_scope_combo.findData("smart"))
+        panel._input.setPlainText("帮我总结")
+        panel._send()
+        content = panel._conversation_messages[-1]["content"]
+        assert "当前文档全文" in content and "文档标题" in content
+        assert "帮我总结" in content
+
+    def test_skill_execution_uses_prompt_library(self, qapp, monkeypatch):
+        import ui.ai_panel as ap_mod
+        from ui.ai_panel import AIPanel
+        captured = {}
+
+        class W(_FakeWorker):
+            def __init__(self, messages, parent=None):
+                captured["messages"] = messages
+                super().__init__(messages, parent)
+
+        monkeypatch.setattr(ap_mod, "AIStreamWorker", W)
+        panel = AIPanel()
+        panel._conversation_messages = [{"role": "system", "content": "sys"}]
+        ok = panel.execute_skill("builtin_wechat_headline", "", "# 文章标题\n正文")
+        assert ok is True
+        assert captured["messages"][0]["role"] == "system"
+        assert "微信公众号" in captured["messages"][0]["content"]
+        assert captured["messages"][1]["content"] == "# 文章标题\n正文"
+        assert panel._pending_bubble._action_type == "skill:builtin_wechat_headline"
+        panel._on_chunk("生成的标题")
+        panel._on_action_finished("生成的标题")
+        assert panel._conversation_messages[-1]["role"] == "assistant"
+        assert "生成的标题" in panel._conversation_messages[-1]["content"]
+
+    def test_skill_menu_groups_prompts_by_category(self, qapp):
+        from ui.ai_panel import AIPanel
+        panel = AIPanel()
+        menu = panel.build_skill_menu()
+        titles = [a.text() for a in menu.actions()]
+        assert "公众号" in titles and "写作" in titles
+        assert "角色" not in titles
+        sub = next(a.menu() for a in menu.actions() if a.text() == "公众号")
+        assert any(a.text() == "公众号标题" for a in sub.actions())
+        menu.deleteLater()
+
 
 # ───────────────────────── tabs & settings ─────────────────────────
 
@@ -448,11 +518,16 @@ class TestTabAndSettingsFixes:
         dlg._theme.setCurrentIndex(dlg._theme.findData("dark"))
         dlg._outline_default.setChecked(True)
         dlg._custom_css.setPlainText("p{color:red}")
+        dlg._ai_api_mode.setCurrentIndex(
+            dlg._ai_api_mode.findData("chat_completions"))
+        dlg._ai_context_max.setValue(8000)
         dlg._save()
         assert config_manager.get("editor.font_size") == 18
         assert config_manager.get("theme") == "dark"
         assert config_manager.get("outline_visible") is True
         assert config_manager.get("template.custom_css") == "p{color:red}"
+        assert config_manager.get("ai.api_mode") == "chat_completions"
+        assert config_manager.get("ai.context_max_chars") == 8000
 
 
 class TestNewTemplateSet:

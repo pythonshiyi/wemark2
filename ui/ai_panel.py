@@ -2,7 +2,7 @@ import re
 import threading
 from datetime import datetime
 
-from PySide6.QtCore import Qt, Signal, QThread, QTimer
+from PySide6.QtCore import Qt, Signal, QThread, QTimer, QPoint
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTextEdit,
     QPushButton, QScrollArea, QLabel, QFrame, QComboBox,
@@ -391,12 +391,14 @@ class AIPanel(QWidget):
     insert_requested = Signal(str)
     new_tab_requested = Signal(str)
     quick_action_requested = Signal(str)
+    action_started = Signal(str)
 
     MAX_CONVERSATION_TURNS = 20
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._context_getter = None
+        self._document_getter = None
         self._worker = None
         self._retired_workers: list = []
         self._pending_bubble = None
@@ -452,7 +454,15 @@ class AIPanel(QWidget):
         self._export_btn.setCursor(Qt.PointingHandCursor)
         self._export_btn.clicked.connect(self._export_conversation)
 
+        self._skills_btn = QPushButton(f"✦ {tr('ai_skills')}")
+        self._skills_btn.setToolTip(tr("ai_skills_tip"))
+        self._skills_btn.setProperty("role", "outline")
+        self._skills_btn.setCursor(Qt.PointingHandCursor)
+        self._skills_btn.clicked.connect(
+            lambda: self.show_skills_menu(self._skills_btn))
+
         bl.addWidget(self._new_chat_btn)
+        bl.addWidget(self._skills_btn)
         bl.addWidget(self._history_btn)
         bl.addStretch()
         bl.addWidget(self._export_btn)
@@ -1031,23 +1041,125 @@ class AIPanel(QWidget):
         return box
 
     def _build_context_preview(self, parent):
+        bar = QFrame()
+        bar.setObjectName("ContextBar")
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(10, 5, 10, 5)
+        layout.setSpacing(6)
+
+        ctx_label = QLabel(tr("ai_context"))
+        ctx_label.setProperty("role", "hint")
+        layout.addWidget(ctx_label)
+
+        self._context_scope_combo = QComboBox()
+        self._context_scope_combo.setObjectName("ContextScopeCombo")
+        self._context_scope_combo.setToolTip(tr("ai_context_tip"))
+        for key, value in (
+            ("ai_ctx_smart", "smart"),
+            ("ai_ctx_selection", "selection"),
+            ("ai_ctx_document", "document"),
+            ("ai_ctx_off", "off"),
+        ):
+            self._context_scope_combo.addItem(tr(key), value)
+        scope = config_manager.get("ai.context_scope", "smart")
+        idx = self._context_scope_combo.findData(scope)
+        if idx >= 0:
+            self._context_scope_combo.setCurrentIndex(idx)
+        self._context_scope_combo.currentIndexChanged.connect(
+            self._on_context_scope_changed)
+        self._context_scope_combo.setFixedHeight(24)
+        layout.addWidget(self._context_scope_combo)
+
         self._context_label = QLabel()
         self._context_label.setObjectName("ContextLabel")
-        self._context_label.setVisible(False)
-        parent.addWidget(self._context_label)
+        self._context_label.setTextInteractionFlags(Qt.NoTextInteraction)
+        layout.addWidget(self._context_label, 1)
+        parent.addWidget(bar)
+        self._update_context_preview()
+
+    def _on_context_scope_changed(self, _index: int):
+        scope = self._context_scope_combo.currentData() or "smart"
+        config_manager.set("ai.context_scope", scope)
+        self._update_context_preview()
+
+    def _context_scope(self) -> str:
+        combo = getattr(self, "_context_scope_combo", None)
+        return (combo.currentData() if combo is not None else None) or "smart"
+
+    def _collect_context(self):
+        """按当前上下文范围返回 (类型, 文本, 是否截断)。
+
+        类型为 "selected" / "document" / ""；智能模式优先选区，无选区时回退全文。
+        """
+        scope = self._context_scope()
+        if scope == "off":
+            return "", "", False
+        selection = ""
+        document = ""
+        if scope in ("smart", "selection") and self._context_getter:
+            try:
+                selection = self._context_getter() or ""
+            except Exception:
+                selection = ""
+        if scope in ("smart", "document") and self._document_getter:
+            try:
+                document = self._document_getter() or ""
+            except Exception:
+                document = ""
+        if scope == "selection":
+            kind, text = ("selected", selection) if selection.strip() else ("", "")
+        elif scope == "document":
+            kind, text = ("document", document) if document.strip() else ("", "")
+        else:
+            if selection.strip():
+                kind, text = "selected", selection
+            elif document.strip():
+                kind, text = "document", document
+            else:
+                kind, text = "", ""
+        if not text.strip():
+            return "", "", False
+        try:
+            max_chars = int(config_manager.get(
+                "ai.context_max_chars", 12000) or 12000)
+        except (TypeError, ValueError):
+            max_chars = 12000
+        max_chars = max(500, min(200000, max_chars))
+        truncated = len(text) > max_chars
+        if truncated:
+            text = text[:max_chars]
+        return kind, text, truncated
 
     def _update_context_preview(self):
-        if not self._context_getter:
-            self._context_label.setVisible(False)
+        if not hasattr(self, "_context_label") or self._context_label is None:
             return
-        ctx = self._context_getter()
-        if ctx:
-            chars = len(ctx)
-            preview = ctx[:60].replace("\n", " ")
-            self._context_label.setText(f"📎 已选中 {chars} 字符: \"{preview}{'…' if chars > 60 else ''}\"")
-            self._context_label.setVisible(True)
+        scope = self._context_scope()
+        if scope == "off":
+            self._context_label.setText(tr("ai_ctx_empty"))
+            return
+        kind, text, truncated = self._collect_context()
+        if not text:
+            self._context_label.setText(tr("ai_ctx_empty"))
+            return
+        if kind == "selected":
+            preview = text[:50].replace("\n", " ")
+            suffix = "…" if len(text) > 50 or truncated else ""
+            self._context_label.setText(
+                tr("ai_ctx_selected", chars=len(text), preview=preview + suffix))
         else:
-            self._context_label.setVisible(False)
+            self._context_label.setText(
+                tr("ai_ctx_document_bound", chars=len(text)))
+
+    def _build_context_message(self, user_text: str) -> str:
+        kind, text, truncated = self._collect_context()
+        if not kind or not text:
+            return user_text
+        intro_key = ("ai_ctx_selected_intro" if kind == "selected"
+                     else "ai_ctx_document_intro")
+        block = f"{tr(intro_key)}\n\n{text}"
+        if truncated:
+            block += f"\n\n{tr('ai_ctx_truncated')}"
+        return f"{block}\n\n---\n\n{user_text}"
 
     def _build_token_summary(self, parent):
         self._token_summary_label = QLabel()
@@ -1240,6 +1352,14 @@ class AIPanel(QWidget):
     def set_context_getter(self, getter):
         self._context_getter = getter
 
+    def set_document_getter(self, getter):
+        self._document_getter = getter
+        self._update_context_preview()
+
+    def refresh_context_preview(self):
+        """文档内容/选区变化时刷新上下文提示条。"""
+        self._update_context_preview()
+
     def _ensure_visible(self):
         self._welcome.setVisible(False)
         self._scroll.setVisible(True)
@@ -1267,32 +1387,49 @@ class AIPanel(QWidget):
         else:
             messages.append({"role": "user", "content": full_document})
 
-        self._ensure_visible()
-
         action_labels = {
             "continue_writing": "✍ 续写", "polish": "✨ 润色",
             "translate": "🌐 翻译", "summarize": "📋 摘要",
         }
+        action_results = {
+            "continue_writing": "✍ 续写结果", "polish": "✨ 润色结果",
+            "translate": "🌐 翻译结果", "summarize": "📋 摘要结果",
+        }
         label = action_labels.get(action_type, action_type)
-
+        result_label = action_results.get(action_type, f"{label} 结果")
         user_content = messages[-1]["content"] if messages else ""
-        self._ensure_system_message()
-        self._conversation_messages.append({"role": "user", "content": f"**[{label}]**\n\n{user_content}"})
+        self._launch_action(messages, label, action_type, user_content,
+                            result_label=result_label)
 
-        bubble = ChatBubble("", False)
+    def _launch_action(self, messages: list, label: str, action_type: str,
+                       user_content: str, bubble=None, result_label: str = ""):
+        """启动一次性 AI 动作/技能流式任务，并把结果写入对话历史。"""
+        self._ensure_visible()
+        self._ensure_system_message()
+        self._conversation_messages.append(
+            {"role": "user", "content": f"**[{label}]**\n\n{user_content}"})
+        if bubble is None:
+            bubble = ChatBubble("", False)
+            bubble.set_text(f"**[{label}]**\n\n⏳ {tr('loading')}")
         bubble._conversation_index = -1
         bubble._is_action = True
         bubble._action_type = action_type
-        bubble.set_text(f"**[{label}]**\n\n⏳ {tr('loading')}")
+        bubble._action_label = label
+        bubble._action_result_label = result_label or f"{label} 结果"
         bubble.insert_clicked.connect(self._on_insert)
         bubble.new_tab_clicked.connect(self._on_new_tab)
         bubble.copy_clicked.connect(self._on_copy)
         self._msg_layout.insertWidget(self._msg_layout.count() - 1, bubble)
         self._scroll_bottom()
 
+        self._send_btn.setVisible(False)
+        self._stop_btn.setVisible(True)
+        self._input.setEnabled(False)
+        self._clear_btn.setEnabled(False)
         self._pending_bubble = bubble
         self._pending_content = ""
         self._pending_reasoning = ""
+        self.action_started.emit(label)
         self._worker = AIStreamWorker(messages)
         self._worker.chunk_received.connect(self._on_chunk)
         self._worker.reasoning_chunk.connect(self._on_reasoning_chunk)
@@ -1300,6 +1437,75 @@ class AIPanel(QWidget):
         self._worker.finished.connect(self._on_action_finished)
         self._worker.error_occurred.connect(self._on_action_error)
         self._worker.start()
+
+    def execute_skill(self, prompt_id: str, selected_text: str = "",
+                      full_document: str = "") -> bool:
+        """使用提示词库中的技能对选中文本或全文执行一次性生成。"""
+        if self._worker and self._worker.isRunning():
+            return False
+        prompt = prompt_manager.get(prompt_id)
+        if not prompt:
+            return False
+        content = (selected_text or "").strip() or (full_document or "").strip()
+        if not content:
+            self._ensure_visible()
+            self._add_bubble(tr("ai_skill_no_content"), False)
+            return False
+        label = f"✦ {prompt.name}"
+        messages = [
+            {"role": "system", "content": prompt.render_system_prompt()},
+            {"role": "user", "content": content},
+        ]
+        self._launch_action(messages, label, f"skill:{prompt.id}", content,
+                            result_label=label)
+        return True
+
+    def build_skill_menu(self) -> QMenu:
+        menu = QMenu(self)
+        prompts = [p for p in prompt_manager.all() if not p.is_character]
+        groups: dict = {}
+        for p in prompts:
+            cat = p.category or tr("prompt_mgr_all")
+            groups.setdefault(cat, []).append(p)
+        preferred = ["公众号", "写作", "翻译", "创意", "编程", "学习",
+                     "商务", "营销", "效率"]
+        ordered = [c for c in preferred if c in groups]
+        ordered += sorted(c for c in groups if c not in ordered)
+        for cat in ordered:
+            submenu = menu.addMenu(cat)
+            for p in groups[cat]:
+                act = submenu.addAction(p.name)
+                if p.description:
+                    act.setToolTip(p.description)
+                act.triggered.connect(
+                    lambda checked=False, pid=p.id: self._run_skill_by_id(pid))
+        if not ordered:
+            act = menu.addAction(tr("ai_no_skills"))
+            act.setEnabled(False)
+        return menu
+
+    def show_skills_menu(self, anchor):
+        menu = self.build_skill_menu()
+        try:
+            pos = anchor.mapToGlobal(QPoint(0, anchor.height() + 2))
+            menu.exec(pos)
+        finally:
+            menu.deleteLater()
+
+    def _run_skill_by_id(self, prompt_id: str):
+        selection = ""
+        document = ""
+        if self._context_getter:
+            try:
+                selection = self._context_getter() or ""
+            except Exception:
+                selection = ""
+        if self._document_getter:
+            try:
+                document = self._document_getter() or ""
+            except Exception:
+                document = ""
+        return self.execute_skill(prompt_id, selection, document)
 
     def _on_action_finished(self, full: str):
         self._send_btn.setVisible(True)
@@ -1309,10 +1515,8 @@ class AIPanel(QWidget):
         if self._pending_bubble:
             if self._pending_content:
                 text = self._pending_content
-                at = getattr(self._pending_bubble, '_action_type', '')
-                labels = {"continue_writing": "✍ 续写结果", "polish": "✨ 润色结果",
-                           "translate": "🌐 翻译结果", "summarize": "📋 摘要"}
-                label = labels.get(at, "AI 结果")
+                label = (getattr(self._pending_bubble, '_action_result_label', '')
+                         or "AI 结果")
                 self._pending_bubble.set_text(f"**[{label}]**\n\n{text}")
                 idx = len(self._conversation_messages)
                 self._pending_bubble._conversation_index = idx
@@ -1334,6 +1538,7 @@ class AIPanel(QWidget):
             self._pending_bubble.set_text(f"**{tr('error_title')}:** {err}")
         self._pending_bubble = None
         self._pending_content = ""
+        self._pending_reasoning = ""
 
     def _regenerate(self, bubble):
         if self._worker and self._worker.isRunning():
@@ -1461,14 +1666,7 @@ class AIPanel(QWidget):
 
         self._ensure_system_message()
 
-        user_content = text
-        if self._context_getter:
-            ctx = self._context_getter()
-            if ctx:
-                user_content = (
-                    f"用户选中了以下内容：\n###\n{ctx}\n###\n\n"
-                    f"基于以上选中内容回答：{text}"
-                )
+        user_content = self._build_context_message(text)
 
         self._update_context_preview()
         self._conversation_messages.append({"role": "user", "content": user_content})

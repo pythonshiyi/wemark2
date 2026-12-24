@@ -95,6 +95,12 @@ class SettingsDialog(QDialog):
         self._ai_url.setPlaceholderText("https://api.deepseek.com")
         cl.addRow(tr("settings_ai_url"), self._ai_url)
 
+        self._ai_api_mode = QComboBox()
+        self._ai_api_mode.addItem(tr("settings_api_mode_auto"), "auto")
+        self._ai_api_mode.addItem(tr("settings_api_mode_responses"), "responses")
+        self._ai_api_mode.addItem(tr("settings_api_mode_chat"), "chat_completions")
+        cl.addRow(tr("settings_api_mode"), self._ai_api_mode)
+
         model_row = QHBoxLayout()
         model_row.setSpacing(6)
         self._ai_model = QComboBox()
@@ -154,6 +160,14 @@ class SettingsDialog(QDialog):
         self._ai_max_turns.setValue(20)
         self._ai_max_turns.setToolTip(tr("settings_max_turns_tip"))
         pl.addRow(tr("settings_max_turns"), self._ai_max_turns)
+
+        self._ai_context_max = QSpinBox()
+        self._ai_context_max.setRange(1000, 200000)
+        self._ai_context_max.setSingleStep(1000)
+        self._ai_context_max.setValue(12000)
+        self._ai_context_max.setSuffix(tr("settings_context_suffix"))
+        self._ai_context_max.setToolTip(tr("settings_context_tip"))
+        pl.addRow(tr("settings_context_max"), self._ai_context_max)
         layout.addWidget(params)
         layout.addStretch()
         return w
@@ -348,6 +362,11 @@ class SettingsDialog(QDialog):
         else:
             self._ai_model.setEditText(model)
 
+        api_mode = c.get("ai.api_mode", "auto")
+        mode_idx = self._ai_api_mode.findData(api_mode)
+        if mode_idx >= 0:
+            self._ai_api_mode.setCurrentIndex(mode_idx)
+
         effort = c.get("ai.reasoning_effort", "high")
         eidx = self._ai_reasoning.findData(effort)
         if eidx >= 0:
@@ -358,6 +377,7 @@ class SettingsDialog(QDialog):
         self._ai_top_p.setValue(c.get("ai.top_p", 1.0))
         self._ai_max_tokens.setValue(c.get("ai.max_tokens", 4096))
         self._ai_max_turns.setValue(c.get("ai.max_conversation_turns", 20))
+        self._ai_context_max.setValue(int(c.get("ai.context_max_chars", 12000) or 12000))
 
         family = c.get("editor.font_family", "Consolas")
         idx = self._font_family.findText(family)
@@ -427,6 +447,8 @@ class SettingsDialog(QDialog):
                 "top_p": self._ai_top_p.value(),
                 "max_tokens": self._ai_max_tokens.value(),
                 "max_conversation_turns": self._ai_max_turns.value(),
+                "api_mode": self._ai_api_mode.currentData() or "auto",
+                "context_max_chars": self._ai_context_max.value(),
             },
             "editor": {
                 "font_family": self._font_family.currentText(),

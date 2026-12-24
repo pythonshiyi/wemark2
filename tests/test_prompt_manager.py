@@ -81,6 +81,17 @@ class TestBuiltinPrompts:
         for p in BUILTIN_PROMPTS:
             assert len(p.name) > 0
 
+    def test_builtin_covers_wechat_and_polish_scenarios(self):
+        ids = {p.id for p in BUILTIN_PROMPTS}
+        for pid in ("builtin_wechat_headline", "builtin_wechat_hook",
+                    "builtin_wechat_ending", "builtin_wechat_rewrite",
+                    "builtin_wechat_layout", "builtin_deai",
+                    "builtin_shorten", "builtin_fact_check",
+                    "builtin_bilingual"):
+            assert pid in ids
+        cats = {p.category for p in BUILTIN_PROMPTS}
+        assert "公众号" in cats
+
 
 class TestPromptManager:
     def test_all_returns_builtins_and_custom(self, isolated_home):

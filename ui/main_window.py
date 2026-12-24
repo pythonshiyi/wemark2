@@ -233,6 +233,15 @@ class MainWindow(QMainWindow):
             btn.clicked.connect(lambda checked=False, a=action: self._trigger_ai_action(a))
             format_row.addWidget(btn)
 
+        self._skill_btn = QPushButton(f"✦ {tr('ai_skills')}")
+        self._skill_btn.setToolTip(tr("ai_skills_tip"))
+        self._skill_btn.setProperty("role", "ai")
+        self._skill_btn.setCursor(Qt.PointingHandCursor)
+        self._skill_btn.setFixedHeight(28)
+        self._skill_btn.clicked.connect(
+            lambda checked=False: self._show_ai_skills(self._skill_btn))
+        format_row.addWidget(self._skill_btn)
+
         format_row.addStretch(1)
         self._mode_hint = QLabel("Markdown · UTF-8")
         self._mode_hint.setObjectName("ShortcutHint")
@@ -264,9 +273,13 @@ class MainWindow(QMainWindow):
 
         self._ai_panel = AIPanel()
         self._ai_panel.set_context_getter(self._get_ai_context)
+        self._ai_panel.set_document_getter(self._get_ai_document)
         self._ai_panel.insert_requested.connect(self._ai_insert)
         self._ai_panel.new_tab_requested.connect(self._ai_open_tab)
         self._ai_panel.quick_action_requested.connect(self._trigger_ai_action)
+        self._ai_panel.action_started.connect(
+            lambda label: self._status_bar.showMessage(
+                tr("status_ai_processing", action=label), 5000))
         self._ai_dock = QDockWidget(tr("ai_tab"), self)
         self._ai_dock.setObjectName("ai_dock")
         self._ai_dock.setWidget(self._ai_panel)
@@ -402,6 +415,9 @@ class MainWindow(QMainWindow):
         a = QAction(tr("menu_ai_chat"), self, shortcut="Ctrl+Shift+A")
         a.triggered.connect(lambda: self._ai_dock.setVisible(not self._ai_dock.isVisible()))
         ai_menu.addAction(a)
+        a = QAction(f"✦ {tr('ai_skills')}", self)
+        a.triggered.connect(lambda: self._show_ai_skills(self._skill_btn))
+        ai_menu.addAction(a)
 
         # ── 视图 ──
         view_menu = mb.addMenu(tr("view_menu"))
@@ -515,6 +531,8 @@ class MainWindow(QMainWindow):
                     self._current_editor.textChanged.disconnect(self._update_counts)
                     self._current_editor.cursor_line_changed.disconnect(self._update_cursor_pos)
                     self._current_editor.scroll_changed.disconnect(self._on_editor_scroll)
+                    self._current_editor.selectionChanged.disconnect(
+                        self._ai_panel.refresh_context_preview)
                 except (TypeError, RuntimeError):
                     pass
             self._current_editor = editor
@@ -522,6 +540,7 @@ class MainWindow(QMainWindow):
             editor.textChanged.connect(self._update_counts)
             editor.cursor_line_changed.connect(self._update_cursor_pos)
             editor.scroll_changed.connect(self._on_editor_scroll)
+            editor.selectionChanged.connect(self._ai_panel.refresh_context_preview)
             editor.mode_changed.connect(lambda: self._update_mode_indicators(editor))
             editor.ai_action_requested.connect(self._on_ai_action)
             self._update_mode_indicators(editor)
@@ -581,6 +600,8 @@ class MainWindow(QMainWindow):
         editor = self._editor
         if editor:
             self._outline.update_outline(editor.get_markdown())
+        if hasattr(self, "_ai_panel") and self._ai_dock.isVisible():
+            self._ai_panel.refresh_context_preview()
         # 预览滚动同步（编辑器→预览）
         if editor and self._preview_dock.isVisible():
             sb = editor.verticalScrollBar()
@@ -681,6 +702,21 @@ class MainWindow(QMainWindow):
             return ""
         cursor = editor.textCursor()
         return cursor.selectedText().replace("\u2029", "\n") if cursor.hasSelection() else ""
+
+    def _get_ai_document(self) -> str:
+        editor = self._editor
+        return editor.get_markdown() if editor else ""
+
+    def _show_ai_skills(self, anchor=None):
+        if not ai_client.available:
+            QMessageBox.warning(self, tr("ai_not_configured_title"),
+                                tr("ai_not_configured_msg"))
+            return
+        if not self._ai_dock.isVisible():
+            self._ai_dock.show()
+            self._ai_dock.raise_()
+        self._ai_panel.show_skills_menu(anchor or self._skill_btn)
+        self._status_bar.clearMessage()
 
     def _trigger_ai_action(self, action: str):
         editor = self._editor
@@ -1096,6 +1132,8 @@ class MainWindow(QMainWindow):
         self._copy_wx_btn.setToolTip(tr("tip_copy_wechat"))
         self._export_btn.setText(tr("btn_export"))
         self._export_btn.setToolTip(tr("tip_export"))
+        self._skill_btn.setText(f"✦ {tr('ai_skills')}")
+        self._skill_btn.setToolTip(tr("ai_skills_tip"))
         self._preview_dock.setWindowTitle(tr("preview_tab"))
         self._ai_dock.setWindowTitle(tr("ai_tab"))
         self._outline_dock.setWindowTitle(tr("outline_title"))

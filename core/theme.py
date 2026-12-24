@@ -377,10 +377,13 @@ QListWidget#PromptList::item:hover { background-color: $surface_hover; }
 QListWidget#PromptList::item:selected { background-color: $accent_soft; color: $accent_text; }
 QGroupBox#CharGroup { border: 1px dashed $purple; background-color: transparent; }
 QGroupBox#CharGroup::title { color: $purple; background-color: $bg; }
-QLabel#ContextLabel {
-    color: $purple; font-size: 10px; padding: 4px 12px;
-    background-color: $purple_soft; border-top: 1px solid $border;
+QFrame#ContextBar { background-color: $surface_alt; border-top: 1px solid $border; }
+QFrame#ContextBar QLabel[role="hint"] { font-size: 10px; }
+QComboBox#ContextScopeCombo {
+    min-height: 16px; padding: 2px 22px 2px 7px; font-size: 11px; border-radius: 6px;
 }
+QComboBox#ContextScopeCombo::drop-down { width: 20px; }
+QLabel#ContextLabel { color: $text_muted; font-size: 10px; padding: 0 2px; background: transparent; border: none; }
 QLabel#TokenSummaryLabel {
     color: $text_faint; font-size: 10px; padding: 3px 12px;
     background-color: $surface_alt; border-top: 1px solid $border;
