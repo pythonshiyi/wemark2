@@ -146,6 +146,17 @@ class SettingsDialog(QDialog):
         self._ai_safety.setToolTip(tr("settings_deepseek_safety_tip"))
         pl.addRow("", self._ai_safety)
 
+        self._ai_image_detail = QComboBox()
+        for key, data in (
+            ("settings_image_detail_auto", "auto"),
+            ("settings_image_detail_high", "high"),
+            ("settings_image_detail_low", "low"),
+            ("settings_image_detail_original", "original"),
+        ):
+            self._ai_image_detail.addItem(tr(key), data)
+        self._ai_image_detail.setToolTip(tr("settings_image_detail_tip"))
+        pl.addRow(tr("settings_image_detail"), self._ai_image_detail)
+
         self._ai_temp = QDoubleSpinBox()
         self._ai_temp.setRange(0.0, 2.0)
         self._ai_temp.setSingleStep(0.1)
@@ -159,9 +170,9 @@ class SettingsDialog(QDialog):
         pl.addRow("Top P:", self._ai_top_p)
 
         self._ai_max_tokens = QSpinBox()
-        self._ai_max_tokens.setRange(256, 384000)
+        self._ai_max_tokens.setRange(1, 393216)
         self._ai_max_tokens.setSingleStep(1024)
-        self._ai_max_tokens.setValue(16384)
+        self._ai_max_tokens.setValue(65536)
         self._ai_max_tokens.setToolTip(tr("settings_max_tokens_tip"))
         pl.addRow("Max Tokens:", self._ai_max_tokens)
 
@@ -394,9 +405,13 @@ class SettingsDialog(QDialog):
         self._ai_auto_title.setChecked(c.get("ai.deepseek_auto_title", True))
         self._ai_safety.setChecked(
             str(c.get("ai.deepseek_safety_check", "low")).lower() == "high")
+        detail = str(c.get("ai.image_detail", "auto") or "auto").lower()
+        didx = self._ai_image_detail.findData(detail)
+        if didx >= 0:
+            self._ai_image_detail.setCurrentIndex(didx)
         self._ai_temp.setValue(c.get("ai.temperature", 1.3))
         self._ai_top_p.setValue(c.get("ai.top_p", 1.0))
-        self._ai_max_tokens.setValue(c.get("ai.max_tokens", 16384))
+        self._ai_max_tokens.setValue(c.get("ai.max_tokens", 65536))
         self._ai_max_turns.setValue(c.get("ai.max_conversation_turns", 20))
         self._ai_context_max.setValue(int(c.get("ai.context_max_chars", 12000) or 12000))
         self._ai_timeout.setValue(int(c.get("ai.request_timeout", 120) or 120))
@@ -467,6 +482,7 @@ class SettingsDialog(QDialog):
                 "thinking_enabled": self._ai_thinking.isChecked(),
                 "deepseek_auto_title": self._ai_auto_title.isChecked(),
                 "deepseek_safety_check": "high" if self._ai_safety.isChecked() else "low",
+                "image_detail": self._ai_image_detail.currentData() or "auto",
                 "temperature": self._ai_temp.value(),
                 "top_p": self._ai_top_p.value(),
                 "max_tokens": self._ai_max_tokens.value(),

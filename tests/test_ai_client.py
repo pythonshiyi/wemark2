@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch, PropertyMock
 
@@ -7,6 +8,7 @@ from core.ai_client import (
     AIClient, UsageInfo, ChatResponse, RETRYABLE_STATUS,
     normalize_base_url, alternate_base_url, request_headers,
     is_deepseek_base_url, map_deepseek_effort, _parse_usage,
+    _convert_messages_for_responses,
 )
 
 
@@ -708,6 +710,63 @@ class TestDeepSeekNativeSupport:
             assert kwargs["suffix"] == "\nprint(f())"
             assert kwargs["max_tokens"] == 64
 
+    def test_stream_keeps_last_step_reasoning_for_tool_roundtrip(self):
+        c = self._client()
+        chunks = [
+            SimpleNamespace(choices=[SimpleNamespace(
+                server_tool_event=None,
+                delta=SimpleNamespace(reasoning_content="step1", content=None))]),
+            SimpleNamespace(choices=[SimpleNamespace(
+                server_tool_event={"type": "step_reasoning_done"},
+                delta=None)]),
+            SimpleNamespace(choices=[SimpleNamespace(
+                server_tool_event=None,
+                delta=SimpleNamespace(reasoning_content="step2", content=None))]),
+            SimpleNamespace(choices=[SimpleNamespace(
+                server_tool_event=None,
+                delta=SimpleNamespace(
+                    reasoning_content=None, content="最终",
+                    server_tool_calls=[{"type": "deepseek_web_search"}]))]),
+        ]
+        c._client.chat.completions.create.return_value = _FakeStream(chunks)
+        items = list(c.chat([{"role": "user", "content": "hi"}],
+                            stream=True, web_search=True))
+        meta = next(i["_meta"] for i in items if "_meta" in i)
+        assert meta["reasoning_content"] == "step2"
+
+    def test_stream_without_tools_still_stores_reasoning_meta(self):
+        c = self._client()
+        chunks = [
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(
+                reasoning_content="思考", content="答案"))]),
+        ]
+        c._client.chat.completions.create.return_value = _FakeStream(chunks)
+        items = list(c.chat([{"role": "user", "content": "hi"}], stream=True))
+        meta = next(i["_meta"] for i in items if "_meta" in i)
+        assert meta["reasoning_content"] == "思考"
+
+    def test_deepseek_tool_choice_normalization(self):
+        assert AIClient._normalize_deepseek_tool_choice(
+            True, "required") == "auto"
+        assert AIClient._normalize_deepseek_tool_choice(
+            False, "required") == "required"
+        assert AIClient._normalize_deepseek_tool_choice(
+            False, "none") == "none"
+        assert AIClient._normalize_deepseek_tool_choice(
+            False, {"type": "function", "function": {"name": "foo"}}) == \
+            {"type": "function", "function": {"name": "foo"}}
+        assert AIClient._normalize_deepseek_tool_choice(
+            True, {"type": "function", "function": {"name": "foo"}}) == "auto"
+        assert AIClient._normalize_deepseek_tool_choice(
+            False, "deepseek_web_search") == "auto"
+
+    def test_deepseek_max_tokens_clamped_to_upper_bound(self):
+        c = self._client(max_tokens=500000)
+        c._client.chat.completions.create.return_value = _chat_response("ok")
+        c.chat([{"role": "user", "content": "hi"}])
+        kwargs = c._client.chat.completions.create.call_args.kwargs
+        assert kwargs["max_tokens"] == 393216
+
     def test_prefix_continue_uses_beta_and_prefix_flag(self):
         c = self._client(thinking_enabled=False, reasoning_effort="low")
         beta = MagicMock()
@@ -735,3 +794,185 @@ class TestDeepSeekNativeSupport:
         c = self._client()
         assert c.is_deepseek is True
         assert c.supports_web_search is True
+
+
+class TestMultimodalAndFilesAPI:
+    def _client(self, mode="chat_completions"):
+        c = AIClient({
+            "api_key": "sk-test",
+            "base_url": "https://api.deepseek.com",
+            "model": "deepseek-flash",
+            "api_mode": mode,
+        })
+        c._client = MagicMock()
+        return c
+
+    def test_responses_converts_image_and_file_blocks(self):
+        msgs = [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "看这张图"},
+                {"type": "image_url",
+                 "image_url": {"url": "data:image/png;base64,AAA", "detail": "low"}},
+                {"type": "file", "file_id": "file-api-1"},
+            ],
+        }]
+        converted = _convert_messages_for_responses(msgs)
+        blocks = converted[0]["content"]
+        assert blocks[0] == {"type": "input_text", "text": "看这张图"}
+        assert blocks[1] == {"type": "input_image",
+                             "image_url": "data:image/png;base64,AAA",
+                             "detail": "low"}
+        assert blocks[2] == {"type": "input_file", "file_id": "file-api-1"}
+        # 原始消息不被修改
+        assert msgs[0]["content"][0]["type"] == "text"
+
+    def test_responses_request_receives_converted_multimodal_input(self):
+        c = self._client(mode="responses")
+        c._client.responses.create.return_value = _responses_response("看到了")
+        msgs = [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "描述图片"},
+                {"type": "image_url", "image_url": {"url": "https://e.com/a.jpg"}},
+            ],
+        }]
+        resp = c.chat(msgs)
+        assert resp.content == "看到了"
+        sent = c._client.responses.create.call_args.kwargs["input"]
+        types = [b["type"] for b in sent[0]["content"]]
+        assert types == ["input_text", "input_image"]
+
+    def test_chat_completions_preserves_multimodal_blocks(self):
+        c = self._client()
+        c._client.chat.completions.create.return_value = _chat_response("ok")
+        msgs = [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "描述"},
+                {"type": "image_url",
+                 "image_url": {"url": "data:image/png;base64,AAA", "detail": "high"}},
+            ],
+        }]
+        c.chat(msgs)
+        sent = c._client.chat.completions.create.call_args.kwargs["messages"]
+        assert sent[0]["content"][1]["type"] == "image_url"
+        assert sent[0]["content"][1]["image_url"]["detail"] == "high"
+
+    def test_files_api_upload_list_retrieve_delete(self, tmp_path):
+        c = self._client()
+        img = tmp_path / "pic.png"
+        img.write_bytes(b"png")
+        c._client.files.create.return_value = SimpleNamespace(
+            id="file-api-abc", filename="pic.png", purpose="user_data")
+        file_id = c.upload_file(str(img), purpose="user_data")
+        assert file_id == "file-api-abc"
+        kwargs = c._client.files.create.call_args.kwargs
+        assert kwargs["purpose"] == "user_data"
+        assert kwargs["file"].name == str(img)
+
+        block = c.upload_image(str(img), detail="low")
+        assert block == {"type": "file", "file_id": "file-api-abc",
+                         "detail": "low"}
+        doc_block = c.upload_document(str(img), rich_layout=True)
+        assert doc_block == {"type": "file", "file_id": "file-api-abc"}
+        assert c._client.files.create.call_args.kwargs["purpose"] == \
+            "rich_layout_recognition"
+
+        c._client.files.list.return_value = SimpleNamespace(
+            data=[SimpleNamespace(id="f1"), SimpleNamespace(id="f2")])
+        files = c.list_files(purpose="user_data", limit=10, order="desc")
+        assert files == [{"id": "f1"}, {"id": "f2"}]
+        list_kwargs = c._client.files.list.call_args.kwargs
+        assert list_kwargs["purpose"] == "user_data"
+        assert list_kwargs["limit"] == 10 and list_kwargs["order"] == "desc"
+
+        c._client.files.retrieve.return_value = SimpleNamespace(
+            id="f1", filename="a.png")
+        assert c.retrieve_file("f1") == {"id": "f1", "filename": "a.png"}
+        c._client.files.delete.return_value = SimpleNamespace(
+            id="f1", deleted=True)
+        assert c.delete_file("f1") == {"id": "f1", "deleted": True}
+
+    def test_ocr_file_and_text(self, tmp_path):
+        c = self._client()
+        doc = tmp_path / "scan.png"
+        doc.write_bytes(b"fake-image")
+        resp = MagicMock(status_code=200)
+        resp.json.return_value = {
+            "id": "ocr-1", "page_count": 2,
+            "pages": [{"index": 0, "text": "第一页"},
+                      {"index": 1, "text": "第二页"}],
+        }
+        with patch("core.ai_client.httpx.post", return_value=resp) as mock_post:
+            data = c.ocr_file(str(doc), purpose="rich_layout_recognition")
+            assert data["page_count"] == 2
+            kwargs = mock_post.call_args.kwargs
+            assert mock_post.call_args.args[0] == \
+                "https://api.deepseek.com/v1/tools/ocr"
+            assert kwargs["headers"]["Authorization"] == "Bearer sk-test"
+            # purpose 必须排在 file 之前（DeepSeek 文档要求）
+            assert kwargs["files"][0][0] == "purpose"
+            assert kwargs["files"][1][0] == "file"
+            assert kwargs["files"][0][1][1] == "rich_layout_recognition"
+        with patch("core.ai_client.httpx.post", return_value=resp):
+            assert c.ocr_text(str(doc)) == "第一页\n\n第二页"
+
+    def test_ocr_error_response_raises(self, tmp_path):
+        c = self._client()
+        doc = tmp_path / "scan.png"
+        doc.write_bytes(b"x")
+        resp = MagicMock(status_code=400)
+        resp.json.side_effect = ValueError("not json")
+        resp.text = "bad request"
+        with patch("core.ai_client.httpx.post", return_value=resp):
+            with pytest.raises(RuntimeError, match="OCR failed"):
+                c.ocr_file(str(doc))
+
+    def test_tts_asr_search_and_fetch_tools(self, tmp_path):
+        c = self._client()
+        audio = tmp_path / "speech.wav"
+        audio.write_bytes(b"RIFF....")
+        ok_json = MagicMock(status_code=200)
+        ok_json.json.return_value = {"request_id": "r1", "text": "你好"}
+        ok_bytes = MagicMock(status_code=200, content=b"WAVDATA")
+        with patch("core.ai_client.httpx.post", return_value=ok_bytes) as mock_post:
+            data = c.tts("你好世界", voice_id="tide", fmt="pcm")
+            assert data == b"WAVDATA"
+            kwargs = mock_post.call_args.kwargs
+            assert mock_post.call_args.args[0] == \
+                "https://api.deepseek.com/v1/tools/tts"
+            assert kwargs["json"]["voice_id"] == "tide"
+            assert kwargs["json"]["format"] == "pcm"
+            assert kwargs["headers"]["Authorization"] == "Bearer sk-test"
+            out = c.tts_to_file(str(tmp_path / "out.wav"), "你好")
+            assert Path(out).read_bytes() == b"WAVDATA"
+        with patch("core.ai_client.httpx.post", return_value=ok_json) as mock_post:
+            data = c.asr_transcribe(str(audio))
+            assert data["text"] == "你好"
+            kwargs = mock_post.call_args.kwargs
+            assert mock_post.call_args.args[0] == \
+                "https://api.deepseek.com/v1/tools/asr"
+            assert kwargs["files"][0][0] == "file"
+            assert c.asr_text(str(audio)) == "你好"
+        search_resp = MagicMock(status_code=200)
+        search_resp.json.return_value = {"results": [{"title": "T", "url": "https://e.com"}]}
+        with patch("core.ai_client.httpx.post", return_value=search_resp) as mock_post:
+            results = c.web_search("测试 查询", count=5, ori_question="问题",
+                                   need_content=True)
+            assert results[0]["title"] == "T"
+            kwargs = mock_post.call_args.kwargs
+            assert mock_post.call_args.args[0] == \
+                "https://api.deepseek.com/v1/tools/search"
+            assert kwargs["json"]["query"] == "测试 查询"
+            assert kwargs["json"]["count"] == 5
+            assert kwargs["json"]["ori_question"] == "问题"
+        fetch_resp = MagicMock(status_code=200)
+        fetch_resp.json.return_value = {"title": "示例", "content": "# 正文"}
+        with patch("core.ai_client.httpx.post", return_value=fetch_resp) as mock_post:
+            page = c.fetch_url("https://e.com/a")
+            assert page["content"] == "# 正文"
+            kwargs = mock_post.call_args.kwargs
+            assert mock_post.call_args.args[0] == \
+                "https://api.deepseek.com/v1/tools/fetch"
+            assert kwargs["json"] == {"url": "https://e.com/a"}

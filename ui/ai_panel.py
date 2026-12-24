@@ -1,6 +1,10 @@
+import base64
+import mimetypes
+import os
 import re
 import threading
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, QThread, QTimer, QPoint
 from PySide6.QtWidgets import (
@@ -9,7 +13,95 @@ from PySide6.QtWidgets import (
     QListWidget, QListWidgetItem, QMessageBox, QApplication, QCheckBox,
     QLineEdit, QPlainTextEdit, QFileDialog, QInputDialog, QMenu,
 )
-from PySide6.QtGui import QFont, QIcon
+from PySide6.QtGui import QFont, QIcon, QPixmap
+
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+_IMAGE_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
+_IMAGE_MAX_BYTES = 32 * 1024 * 1024
+_IMAGE_BLOCK_CACHE: dict = {}
+
+
+def _encode_local_image_block(path: str, detail: str = "auto"):
+    p = Path(path)
+    ext = p.suffix.lower()
+    mime = _IMAGE_MIME.get(ext)
+    if not mime:
+        return None
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    if not p.is_file() or st.st_size > _IMAGE_MAX_BYTES:
+        return None
+    if detail not in ("low", "high", "original", "auto"):
+        detail = "auto"
+    key = (str(p.resolve()), st.st_mtime_ns, st.st_size, detail)
+    cached = _IMAGE_BLOCK_CACHE.get(key)
+    if cached is not None:
+        return dict(cached)
+    try:
+        b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+    except OSError:
+        return None
+    img_url = {"url": f"data:{mime};base64,{b64}", "detail": detail}
+    block = {"type": "image_url", "image_url": img_url}
+    if len(_IMAGE_BLOCK_CACHE) > 16:
+        _IMAGE_BLOCK_CACHE.clear()
+    _IMAGE_BLOCK_CACHE[key] = block
+    return dict(block)
+
+
+def _convert_content_for_api(content):
+    """把对话中的 local_image 块转换为 OpenAI 兼容 image_url 数据块。"""
+    if not isinstance(content, list):
+        return content
+    blocks = []
+    for part in content:
+        if not isinstance(part, dict):
+            blocks.append(part)
+            continue
+        typ = part.get("type")
+        if typ == "local_image":
+            path = part.get("path", "")
+            block = _encode_local_image_block(path, part.get("detail", "auto"))
+            if block is not None:
+                blocks.append(block)
+            else:
+                blocks.append({
+                    "type": "text",
+                    "text": tr("ai_image_lost", name=os.path.basename(path)),
+                })
+        elif typ == "text":
+            blocks.append({"type": "text", "text": str(part.get("text", ""))})
+        else:
+            blocks.append(part)
+    return blocks if blocks else ""
+
+
+def _content_display_text(content) -> str:
+    if not isinstance(content, list):
+        return str(content or "")
+    texts = []
+    image_count = 0
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        typ = part.get("type")
+        if typ == "text":
+            texts.append(str(part.get("text", "")))
+        elif typ in ("local_image", "image_url", "file"):
+            image_count += 1
+    text = "\n".join(t for t in texts if t)
+    if image_count:
+        note = f"🖼 {tr('ai_image_count', count=image_count)}"
+        text = f"{text}\n\n{note}" if text else note
+    return text
 
 from core.i18n import tr
 from core.config import config_manager
@@ -443,6 +535,7 @@ class AIPanel(QWidget):
         self._pm_dialog = None
         self._pending_meta = None
         self._current_conv_title = ""
+        self._attachments: list = []
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1217,8 +1310,20 @@ class AIPanel(QWidget):
     def _build_input_area(self, parent):
         input_frame = QFrame()
         input_frame.setObjectName("InputBar")
-        il = QHBoxLayout(input_frame)
-        il.setContentsMargins(10, 10, 10, 10)
+        outer = QVBoxLayout(input_frame)
+        outer.setContentsMargins(10, 8, 10, 10)
+        outer.setSpacing(6)
+
+        self._attach_bar = QWidget()
+        self._attach_bar.setObjectName("AttachBar")
+        self._attach_layout = QHBoxLayout(self._attach_bar)
+        self._attach_layout.setContentsMargins(0, 0, 0, 0)
+        self._attach_layout.setSpacing(6)
+        self._attach_bar.setVisible(False)
+        outer.addWidget(self._attach_bar)
+
+        il = QHBoxLayout()
+        il.setContentsMargins(0, 0, 0, 0)
         il.setSpacing(8)
 
         self._input = QTextEdit()
@@ -1230,11 +1335,19 @@ class AIPanel(QWidget):
         il.addWidget(self._input, 1)
 
         bl = QVBoxLayout()
-        bl.setSpacing(5)
+        bl.setSpacing(4)
+
+        self._attach_btn = QPushButton(f"📎 {tr('ai_attach_image')}")
+        self._attach_btn.setToolTip(tr("ai_attach_tip"))
+        self._attach_btn.setFixedSize(62, 26)
+        self._attach_btn.setProperty("role", "outline")
+        self._attach_btn.setCursor(Qt.PointingHandCursor)
+        self._attach_btn.clicked.connect(self._choose_images)
+        bl.addWidget(self._attach_btn)
 
         self._send_btn = QPushButton(tr("ai_send"))
         self._send_btn.setToolTip(tr("ai_tip_send"))
-        self._send_btn.setFixedSize(62, 34)
+        self._send_btn.setFixedSize(62, 32)
         self._send_btn.setProperty("role", "accent")
         self._send_btn.setCursor(Qt.PointingHandCursor)
         self._send_btn.clicked.connect(self._send)
@@ -1242,7 +1355,7 @@ class AIPanel(QWidget):
 
         self._stop_btn = QPushButton(f"■ {tr('ai_stop')}")
         self._stop_btn.setToolTip(tr("ai_tip_stop"))
-        self._stop_btn.setFixedSize(62, 34)
+        self._stop_btn.setFixedSize(62, 32)
         self._stop_btn.setVisible(False)
         self._stop_btn.setProperty("role", "danger")
         self._stop_btn.setCursor(Qt.PointingHandCursor)
@@ -1251,13 +1364,126 @@ class AIPanel(QWidget):
 
         self._clear_btn = QPushButton(tr("ai_clear"))
         self._clear_btn.setToolTip(tr("ai_tip_clear"))
-        self._clear_btn.setFixedSize(62, 24)
+        self._clear_btn.setFixedSize(62, 22)
         self._clear_btn.setProperty("role", "ghost")
         self._clear_btn.setCursor(Qt.PointingHandCursor)
         self._clear_btn.clicked.connect(lambda: self._clear() if self._confirm_clear() else None)
         bl.addWidget(self._clear_btn)
         il.addLayout(bl)
+        outer.addLayout(il)
         parent.addWidget(input_frame)
+
+    # ── 多模态图片附件 ──
+
+    def _image_detail(self) -> str:
+        detail = str(config_manager.get("ai.image_detail", "auto") or "auto").lower()
+        return detail if detail in ("auto", "low", "high", "original") else "auto"
+
+    def _validate_attachment(self, path: str) -> str:
+        if not path or not os.path.isfile(path):
+            return tr("ai_attach_missing", name=os.path.basename(path or ""))
+        ext = Path(path).suffix.lower()
+        if ext not in _IMAGE_EXTS:
+            return tr("ai_attach_unsupported", name=os.path.basename(path))
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            return tr("ai_attach_missing", name=os.path.basename(path))
+        if size > _IMAGE_MAX_BYTES:
+            return tr("ai_attach_too_large", name=os.path.basename(path))
+        return ""
+
+    def _add_attachment(self, path: str) -> bool:
+        if len(self._attachments) >= 10:
+            return False
+        if any(a.get("path") == path for a in self._attachments):
+            return True
+        if self._validate_attachment(path):
+            return False
+        self._attachments.append({
+            "path": path,
+            "name": os.path.basename(path),
+        })
+        self._refresh_attach_bar()
+        return True
+
+    def _remove_attachment(self, index: int):
+        if 0 <= index < len(self._attachments):
+            self._attachments.pop(index)
+            self._refresh_attach_bar()
+
+    def _clear_attachments(self):
+        self._attachments = []
+        self._refresh_attach_bar()
+
+    def _choose_images(self):
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, tr("ai_attach_image"), "",
+            "Images (*.png *.jpg *.jpeg *.gif *.webp);;All Files (*)")
+        if not paths:
+            return
+        errors = []
+        for path in paths:
+            err = self._validate_attachment(path)
+            if err:
+                errors.append(err)
+                continue
+            self._add_attachment(path)
+        if errors:
+            QMessageBox.warning(self, tr("ai_attach_image"), "\n".join(errors))
+
+    def _refresh_attach_bar(self):
+        if not hasattr(self, "_attach_layout"):
+            return
+        while self._attach_layout.count() > 0:
+            item = self._attach_layout.takeAt(0)
+            w = item.widget() if item else None
+            if w is not None:
+                w.deleteLater()
+        for idx, att in enumerate(self._attachments):
+            chip = QFrame()
+            chip.setObjectName("AttachmentChip")
+            hl = QHBoxLayout(chip)
+            hl.setContentsMargins(4, 4, 6, 4)
+            hl.setSpacing(4)
+            thumb = QLabel()
+            thumb.setFixedSize(32, 32)
+            thumb.setAlignment(Qt.AlignCenter)
+            pix = QPixmap(att["path"])
+            if not pix.isNull():
+                thumb.setPixmap(pix.scaled(32, 32, Qt.KeepAspectRatio,
+                                           Qt.SmoothTransformation))
+            hl.addWidget(thumb)
+            name = QLabel(att["name"])
+            name.setToolTip(att["path"])
+            name.setMaximumWidth(80)
+            hl.addWidget(name)
+            rm = QPushButton("×")
+            rm.setProperty("role", "ghost")
+            rm.setFixedSize(18, 18)
+            rm.setCursor(Qt.PointingHandCursor)
+            rm.clicked.connect(
+                lambda checked=False, i=idx: self._remove_attachment(i))
+            hl.addWidget(rm)
+            self._attach_layout.addWidget(chip)
+        self._attach_layout.addStretch(1)
+        self._attach_bar.setVisible(bool(self._attachments))
+
+    def _paste_image_from_clipboard(self) -> bool:
+        clip = QApplication.clipboard()
+        img = clip.image()
+        if img is None or img.isNull():
+            return False
+        cache_dir = Path.home() / ".wemark2" / "paste_cache"
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            path = cache_dir / f"ai_img_{ts}.png"
+            if not img.save(str(path), "PNG"):
+                return False
+        except Exception:
+            return False
+        return self._add_attachment(str(path))
 
     # ── 对话管理 ──
 
@@ -1361,12 +1587,35 @@ class AIPanel(QWidget):
 
     @staticmethod
     def _to_api_message(m: dict) -> dict:
-        clean = {"role": m.get("role", "user"), "content": m.get("content", "")}
+        content = m.get("content", "")
+        if isinstance(content, list):
+            content = _convert_content_for_api(content)
+        clean = {"role": m.get("role", "user"), "content": content}
         for key in ("reasoning_content", "server_tool_calls", "annotations",
                     "tool_calls", "tool_call_id", "name"):
-            if m.get(key):
+            if key == "reasoning_content":
+                if key in m:
+                    clean[key] = m[key]
+            elif m.get(key):
                 clean[key] = m[key]
         return clean
+
+    @staticmethod
+    def _to_storage_message(m: dict) -> dict:
+        clean = {"role": m.get("role", "user"),
+                 "content": m.get("content", "")}
+        for key in ("reasoning_content", "server_tool_calls", "annotations",
+                    "tool_calls", "tool_call_id", "name"):
+            if key == "reasoning_content":
+                if key in m:
+                    clean[key] = m[key]
+            elif m.get(key):
+                clean[key] = m[key]
+        return clean
+
+    @staticmethod
+    def _message_display_text(m: dict) -> str:
+        return _content_display_text(m.get("content", ""))
 
     def _api_messages(self, upto: int = None) -> list:
         seq = (self._conversation_messages if upto is None
@@ -1379,7 +1628,10 @@ class AIPanel(QWidget):
         if not isinstance(meta, dict):
             return extra
         for key in ("reasoning_content", "server_tool_calls", "annotations"):
-            if meta.get(key):
+            if key == "reasoning_content":
+                if key in meta:
+                    extra[key] = meta[key]
+            elif meta.get(key):
                 extra[key] = meta[key]
         return extra
 
@@ -1390,9 +1642,9 @@ class AIPanel(QWidget):
         if not title:
             for m in self._conversation_messages:
                 if m.get("role") == "user":
-                    title = m.get("content", "")[:40]
+                    title = self._message_display_text(m)[:40]
                     break
-        messages_to_save = [self._to_api_message(m)
+        messages_to_save = [self._to_storage_message(m)
                             for m in self._conversation_messages]
         cm.save_conversation(self._current_conv_id, messages_to_save, title)
 
@@ -1402,7 +1654,8 @@ class AIPanel(QWidget):
         for idx, m in enumerate(messages):
             if m["role"] == "system":
                 continue
-            self._add_bubble(m["content"], m["role"] == "user", conversation_index=idx)
+            self._add_bubble(self._message_display_text(m),
+                             m["role"] == "user", conversation_index=idx)
         if self._msg_layout.count() > 1:
             self._welcome.setVisible(False)
         self._scroll_bottom()
@@ -1418,6 +1671,10 @@ class AIPanel(QWidget):
             if obj is self._input:
                 if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not event.modifiers():
                     self._send()
+                    return True
+                if (event.key() == Qt.Key_V
+                        and bool(event.modifiers() & Qt.ControlModifier)
+                        and self._paste_image_from_clipboard()):
                     return True
         elif event.type() == event.Type.FocusIn and obj is self._input:
             self._update_context_preview()
@@ -1731,7 +1988,8 @@ class AIPanel(QWidget):
 
     def _send(self):
         text = self._input.toPlainText().strip()
-        if not text or (self._worker and self._worker.isRunning()):
+        has_images = bool(self._attachments)
+        if (not text and not has_images) or (self._worker and self._worker.isRunning()):
             return
         self._welcome.setVisible(False)
         self._input.clear()
@@ -1742,10 +2000,26 @@ class AIPanel(QWidget):
 
         self._ensure_system_message()
 
-        user_content = self._build_context_message(text)
+        text_for_user = text or tr("ai_image_default_prompt")
+        context_text = self._build_context_message(text_for_user)
+        if has_images:
+            detail = self._image_detail()
+            user_content = [{"type": "text", "text": context_text}]
+            for att in self._attachments:
+                user_content.append({
+                    "type": "local_image",
+                    "path": att["path"],
+                    "detail": detail,
+                })
+            display_text = self._content_display_text_for(text_for_user,
+                                                          len(self._attachments))
+        else:
+            user_content = context_text
+            display_text = text_for_user
 
         self._update_context_preview()
         self._conversation_messages.append({"role": "user", "content": user_content})
+        self._clear_attachments()
         self._truncate_history()
 
         api_messages = self._api_messages()
@@ -1755,7 +2029,7 @@ class AIPanel(QWidget):
                         and bool(config_manager.get("ai.deepseek_auto_title", True)))
 
         user_idx = len(self._conversation_messages) - 1
-        self._add_bubble(text, True, conversation_index=user_idx)
+        self._add_bubble(display_text, True, conversation_index=user_idx)
         self._pending_content = ""
         self._pending_reasoning = ""
         self._pending_meta = None
@@ -1780,6 +2054,14 @@ class AIPanel(QWidget):
         self._worker = self._create_worker(api_messages, enable_title=enable_title)
         self._connect_worker(self._worker, self._on_finished, self._on_error)
         self._worker.start()
+
+    @staticmethod
+    def _content_display_text_for(text: str, image_count: int) -> str:
+        text = text or ""
+        if not image_count:
+            return text
+        note = f"🖼 {tr('ai_image_count', count=image_count)}"
+        return f"{text}\n\n{note}" if text else note
 
     def _create_worker(self, messages: list, enable_title: bool = False):
         worker = AIStreamWorker(messages)
@@ -2002,7 +2284,7 @@ class AIPanel(QWidget):
         lines = ["# AI 对话记录\n"]
         for m in self._conversation_messages:
             role = m.get("role", "")
-            content = m.get("content", "")
+            content = self._message_display_text(m)
             if role == "system":
                 lines.append(f"> **系统提示词:**\n>\n> {content.replace(chr(10), chr(10) + '> ')}\n")
             elif role == "user":

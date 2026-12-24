@@ -377,6 +377,11 @@ QListWidget#PromptList::item:hover { background-color: $surface_hover; }
 QListWidget#PromptList::item:selected { background-color: $accent_soft; color: $accent_text; }
 QGroupBox#CharGroup { border: 1px dashed $purple; background-color: transparent; }
 QGroupBox#CharGroup::title { color: $purple; background-color: $bg; }
+QFrame#AttachBar, QWidget#AttachBar { background-color: transparent; }
+QFrame#AttachmentChip {
+    background-color: $surface_alt; border: 1px solid $border; border-radius: 8px;
+}
+QFrame#AttachmentChip QLabel { color: $text_muted; font-size: 10px; background: transparent; padding: 0; }
 QFrame#ContextBar { background-color: $surface_alt; border-top: 1px solid $border; }
 QFrame#ContextBar QLabel[role="hint"] { font-size: 10px; }
 QComboBox#ContextScopeCombo {

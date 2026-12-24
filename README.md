@@ -38,6 +38,7 @@
 - **多协议兼容**：自动优先 Responses API，失败时回退 Chat Completions，并可手动指定接口模式
 - **OpenAI 兼容自适应**：自动补全 `/v1` 路径、剥离误粘贴的完整端点、按服务报错自动降级不支持的参数（temperature / top_p / max_tokens / stream_options / reasoning）、兼容 reasoning_details 与多段 content、OpenCode / OpenRouter 专用请求头、Retry-After 退避重试
 - **DeepSeek 原生深度适配**：默认 `deepseek-flash` / `deepseek-v4-pro`；Chat Completions 原生 `thinking` 开关与 `reasoning_effort` 映射；联网搜索 / 链接阅读工具（`deepseek_web_search` / `deepseek_read_url`）及多轮工具元数据回传；`title` 自动生成会话标题；`safety_check` 内容安全审核；JSON 输出、stop、user_id；上下文硬盘缓存与推理 Token 用量统计；FIM 与对话前缀续写（Beta）接口
+- **DeepSeek 多模态适配**：AI 面板支持图片选择与剪贴板粘贴、缩略图附件栏；自动转换为 Chat Completions `image_url` 或 Responses `input_image` 内容块；支持 `detail`（auto / low / high / original）调节；Files API 文件上传/列表/查询/删除与文档解析 purpose；OCR 逐页识别、TTS 语音合成、ASR 语音识别、网页搜索与抓取工具 API
 
 #### 📤 公众号发布
 
@@ -101,7 +102,7 @@ pip install -r tests/requirements-test.txt
 pytest
 ```
 
-15 个测试模块覆盖：AI 客户端、渲染器、剪贴板、配置、会话管理、编辑器、大纲、模板选择、i18n、Markdown 高亮、主窗口设置联动与回归测试等（559 个用例，含 15 套模板的公众号/导出 golden 快照测试）。
+15 个测试模块覆盖：AI 客户端、渲染器、剪贴板、配置、会话管理、编辑器、大纲、模板选择、i18n、Markdown 高亮、主窗口设置联动与回归测试等（572 个用例，含 15 套模板的公众号/导出 golden 快照测试）。
 
 ---
 
@@ -131,6 +132,7 @@ pytest
 - Multi-protocol compatibility: Responses API first with automatic Chat Completions fallback, plus a manual API mode override
 - Adaptive OpenAI compatibility: `/v1` path fallback, stripping pasted endpoint suffixes, automatic downgrade of unsupported parameters (temperature / top_p / max_tokens / stream_options / reasoning), reasoning_details and multi-part content parsing, OpenCode / OpenRouter headers, and Retry-After aware retries
 - DeepSeek native integration: defaults to `deepseek-flash` / `deepseek-v4-pro`; native `thinking` switch and `reasoning_effort` mapping; web search / link reading tools (`deepseek_web_search` / `deepseek_read_url`) with multi-turn metadata; auto-generated conversation titles via `title`; `safety_check`; JSON output, stop, user_id; context-cache and reasoning token usage stats; FIM and prefix completion (Beta) APIs
+- DeepSeek multimodal integration: attach images from file picker or clipboard with thumbnail chips; automatic conversion to Chat Completions `image_url` or Responses `input_image` blocks; configurable `detail` (auto / low / high / original); Files API upload/list/retrieve/delete and document parsing purposes; OCR page recognition, TTS, ASR, web search and fetch tool APIs
 
 **WeChat Publishing**
 - One-click copy of WeChat rich text (Ctrl+Shift+C) — inline styles, paste-ready
@@ -162,7 +164,7 @@ pip install -r tests/requirements-test.txt
 pytest
 ```
 
-15 test modules cover the AI client, renderer, clipboard, config, conversation manager, editor, outline, template selector, i18n, Markdown highlighting, main-window settings wiring, and regression cases (559 test cases, including golden snapshot tests for WeChat/export output of all 15 templates).
+15 test modules cover the AI client, renderer, clipboard, config, conversation manager, editor, outline, template selector, i18n, Markdown highlighting, main-window settings wiring, and regression cases (572 test cases, including golden snapshot tests for WeChat/export output of all 15 templates).
 
 ---
 

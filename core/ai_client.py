@@ -1,8 +1,10 @@
+import mimetypes
 import os
 import threading
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Generator, List, Dict, Optional, Union
 from urllib.parse import urlparse
 
@@ -32,7 +34,7 @@ _FALLBACK_HINTS = (
 _UNSUPPORTED_HINTS = (
     "unsupported", "not supported", "does not support", "unknown parameter",
     "unrecognized", "extra inputs", "not permitted", "unexpected", "invalid",
-    "unknown field", "additional properties",
+    "unknown field", "additional properties", "cannot be used together",
 )
 
 # OpenAI 兼容服务常见别名：用户可能粘贴完整端点地址而非 Base URL
@@ -248,6 +250,53 @@ def _to_plain(obj: Any) -> Any:
         except Exception:
             pass
     return obj
+
+
+def _convert_messages_for_responses(messages):
+    """把 Chat Completions 风格的多模态 content 块转换为 Responses API 格式。"""
+    changed = False
+    out = []
+    for m in messages:
+        if not isinstance(m, dict) or not isinstance(m.get("content"), list):
+            out.append(m)
+            continue
+        blocks = []
+        for part in m.get("content") or []:
+            if not isinstance(part, dict):
+                blocks.append(part)
+                continue
+            typ = part.get("type")
+            if typ == "text":
+                blocks.append({"type": "input_text", "text": part.get("text", "")})
+            elif typ == "image_url":
+                raw = part.get("image_url")
+                if isinstance(raw, dict):
+                    block = {"type": "input_image", "image_url": raw.get("url", "")}
+                    if raw.get("detail"):
+                        block["detail"] = raw.get("detail")
+                else:
+                    block = {"type": "input_image", "image_url": raw or ""}
+                    if part.get("detail"):
+                        block["detail"] = part.get("detail")
+                blocks.append(block)
+            elif typ == "file":
+                if part.get("file_id"):
+                    blocks.append({"type": "input_file", "file_id": part["file_id"]})
+                elif part.get("file_data"):
+                    blocks.append({
+                        "type": "input_file",
+                        "file_data": part["file_data"],
+                        "filename": part.get("filename", "file"),
+                    })
+                else:
+                    blocks.append(part)
+            else:
+                blocks.append(part)
+        new_m = dict(m)
+        new_m["content"] = blocks
+        out.append(new_m)
+        changed = True
+    return out if changed else messages
 
 
 def _parse_usage(u: Any) -> Optional["UsageInfo"]:
@@ -672,6 +721,8 @@ class AIClient:
         effort = reasoning_effort if reasoning_effort is not None else self._reasoning_effort
         think = thinking_enabled if thinking_enabled is not None else self._thinking_enabled
         mt = max_tokens if max_tokens is not None else self._max_tokens
+        if self._is_deepseek:
+            mt = min(mt, 393216)
         use_web = bool(web_search)
         if safety_check is None:
             safety_level = self._deepseek_safety
@@ -725,7 +776,7 @@ class AIClient:
                         safety_check="low", user_id=""):
         kwargs = dict(
             model=self._model,
-            input=messages,
+            input=_convert_messages_for_responses(messages),
             stream=stream,
             extra_headers=self._request_headers(session_id),
         )
@@ -890,7 +941,7 @@ class AIClient:
                 extra_body["thinking"] = {
                     "type": "enabled" if think else "disabled"}
                 kwargs["extra_body"] = extra_body
-            if think and "no_reasoning_effort" not in self._quirks:
+            if "no_reasoning_effort" not in self._quirks and think:
                 kwargs["reasoning_effort"] = map_deepseek_effort(effort, True)
             if safety_check == "high":
                 kwargs["safety_check"] = {"level": "high"}
@@ -898,6 +949,9 @@ class AIClient:
                 kwargs["title"] = {"enabled": True}
             if user_id:
                 kwargs["user_id"] = user_id
+            if tool_choice is not None:
+                kwargs["tool_choice"] = self._normalize_deepseek_tool_choice(
+                    think, tool_choice)
         elif user_id:
             kwargs["user"] = user_id
 
@@ -905,8 +959,37 @@ class AIClient:
         if stream:
             return self._stream_chat_response(
                 response,
-                include_reasoning_meta=(ds and bool(tool_list)))
+                include_reasoning_meta=bool(ds))
         return self._parse_chat_response(response)
+
+    @staticmethod
+    def _normalize_deepseek_tool_choice(think: bool, tool_choice):
+        """DeepSeek 思考模式不支持 required/指定工具；联网工具也不能被强制指定。"""
+        web_names = {"deepseek_web_search", "deepseek_read_url"}
+        if isinstance(tool_choice, str):
+            if tool_choice in web_names:
+                logger.warning(
+                    "DeepSeek 联网工具不能被 tool_choice 强制指定，已改为 auto")
+                return "auto"
+            if think and tool_choice == "required":
+                logger.warning(
+                    "DeepSeek 思考模式不支持 tool_choice=required，已改为 auto")
+                return "auto"
+            return tool_choice
+        if isinstance(tool_choice, dict):
+            name = tool_choice.get("name")
+            fn = tool_choice.get("function")
+            if not name and isinstance(fn, dict):
+                name = fn.get("name")
+            if name in web_names:
+                logger.warning(
+                    "DeepSeek 联网工具不能被 tool_choice 强制指定，已改为 auto")
+                return "auto"
+            if think and tool_choice.get("type") in ("function", None):
+                logger.warning(
+                    "DeepSeek 思考模式不支持指定具体 tool_choice，已改为 auto")
+                return "auto"
+        return tool_choice
 
     @staticmethod
     def _parse_chat_response(response) -> ChatResponse:
@@ -953,6 +1036,7 @@ class AIClient:
         final_calls = None
         final_annotations = None
         reasoning_all = ""
+        current_reasoning = ""
         try:
             for chunk in response:
                 err = _attr(chunk, "error", None)
@@ -967,6 +1051,12 @@ class AIClient:
                 choices = _attr(chunk, "choices", None) or []
                 if not choices:
                     continue
+                event = _attr(choices[0], "server_tool_event", None)
+                if event is not None:
+                    event_type = (_attr(event, "type", "") or
+                                  (event.get("type", "") if isinstance(event, dict) else ""))
+                    if event_type == "step_reasoning_done":
+                        current_reasoning = ""
                 delta = _attr(choices[0], "delta", None)
                 if delta is None:
                     continue
@@ -976,6 +1066,7 @@ class AIClient:
                 rc = _reasoning_to_text(delta)
                 if rc:
                     reasoning_all += rc
+                    current_reasoning += rc
                     yield {"delta_reasoning": rc}
                 calls_delta = _attr(delta, "server_tool_calls", None)
                 if calls_delta:
@@ -993,8 +1084,8 @@ class AIClient:
                 meta["server_tool_calls"] = final_calls
             if final_annotations:
                 meta["annotations"] = final_annotations
-            if include_reasoning_meta and reasoning_all:
-                meta["reasoning_content"] = reasoning_all
+            if include_reasoning_meta and (current_reasoning or final_calls):
+                meta["reasoning_content"] = current_reasoning
             if meta:
                 yield {"_meta": meta}
             if final_usage:
@@ -1004,6 +1095,250 @@ class AIClient:
                 response.close()
             except Exception:
                 pass
+
+    # ── Files API / 多模态文件 / OCR ───────────────────────────────
+
+    def upload_file(self, path: str, purpose: str = "user_data",
+                    expires_after: dict = None,
+                    session_id: str = None) -> str:
+        """上传图片/文档到 Files API，返回 file_id。"""
+        client = self._active_client()
+        if client is None:
+            raise RuntimeError("AI 客户端未配置，请在设置中填写 API Key")
+        path = str(path)
+        if not os.path.exists(path):
+            raise FileNotFoundError(path)
+        kwargs = {
+            "file": None,
+            "purpose": purpose,
+        }
+        if expires_after:
+            kwargs["expires_after"] = expires_after
+        if session_id:
+            kwargs["extra_headers"] = self._request_headers(session_id)
+        with open(path, "rb") as fh:
+            kwargs["file"] = fh
+            resp = client.files.create(**kwargs)
+        file_id = _attr(resp, "id", "") or ""
+        return str(file_id)
+
+    def upload_image(self, path: str, detail: str = "auto",
+                     session_id: str = None) -> dict:
+        """上传图片并以 files API file_id 内容块返回，供对话引用。"""
+        file_id = self.upload_file(path, purpose="user_data",
+                                   session_id=session_id)
+        block = {"type": "file", "file_id": file_id}
+        if detail in ("low", "high", "original", "auto"):
+            block["detail"] = detail
+        return block
+
+    def upload_document(self, path: str, rich_layout: bool = False,
+                        session_id: str = None) -> dict:
+        """上传文档用于文件解析，返回 Files API 引用内容块。"""
+        purpose = ("rich_layout_recognition" if rich_layout
+                   else "text_recognition")
+        file_id = self.upload_file(path, purpose=purpose,
+                                   session_id=session_id)
+        return {"type": "file", "file_id": file_id}
+
+    def list_files(self, purpose: str = None, limit: int = None,
+                   order: str = None, after: str = None,
+                   session_id: str = None) -> list:
+        client = self._active_client()
+        if client is None:
+            raise RuntimeError("AI 客户端未配置，请在设置中填写 API Key")
+        params = {}
+        if purpose:
+            params["purpose"] = purpose
+        if limit is not None:
+            params["limit"] = limit
+        if order in ("asc", "desc"):
+            params["order"] = order
+        if after:
+            params["after"] = after
+        if session_id:
+            params["extra_headers"] = self._request_headers(session_id)
+        resp = client.files.list(**params)
+        data = _attr(resp, "data", None)
+        if data is None and isinstance(resp, list):
+            data = resp
+        return _to_plain(list(data or []))
+
+    def retrieve_file(self, file_id: str, session_id: str = None) -> dict:
+        client = self._active_client()
+        if client is None:
+            raise RuntimeError("AI 客户端未配置，请在设置中填写 API Key")
+        kwargs = {}
+        if session_id:
+            kwargs["extra_headers"] = self._request_headers(session_id)
+        resp = client.files.retrieve(file_id, **kwargs)
+        return _to_plain(resp)
+
+    def delete_file(self, file_id: str, session_id: str = None) -> dict:
+        client = self._active_client()
+        if client is None:
+            raise RuntimeError("AI 客户端未配置，请在设置中填写 API Key")
+        kwargs = {}
+        if session_id:
+            kwargs["extra_headers"] = self._request_headers(session_id)
+        resp = client.files.delete(file_id, **kwargs)
+        plain = _to_plain(resp)
+        return plain if isinstance(plain, dict) else {"deleted": True}
+
+    def _api_v1_url(self, path: str) -> str:
+        base = normalize_base_url(self._base_url)
+        if base.endswith("/beta"):
+            base = base[:-5].rstrip("/")
+        if not base.endswith("/v1"):
+            base = base + "/v1"
+        return base + path
+
+    def ocr_file(self, path: str, purpose: str = "text_recognition",
+                 session_id: str = None, timeout: float = None) -> dict:
+        """调用 DeepSeek OCR API，返回逐页识别结果 JSON。"""
+        if purpose not in ("text_recognition", "rich_layout_recognition"):
+            purpose = "text_recognition"
+        if not self._api_key:
+            raise RuntimeError("AI 客户端未配置，请在设置中填写 API Key")
+        path_obj = Path(path)
+        if not path_obj.exists():
+            raise FileNotFoundError(path)
+        headers = self._request_headers(session_id)
+        headers["Authorization"] = f"Bearer {self._api_key}"
+        mime = mimetypes.guess_type(str(path_obj))[0] or "application/octet-stream"
+        with open(path_obj, "rb") as fh:
+            data = fh.read()
+        files = [
+            ("purpose", (None, purpose)),
+            ("file", (path_obj.name, data, mime)),
+        ]
+        url = self._api_v1_url("/tools/ocr")
+        resp = httpx.post(
+            url, headers=headers, files=files,
+            timeout=timeout if timeout is not None else max(self._timeout, 120.0))
+        if resp.status_code != 200:
+            try:
+                detail = resp.json()
+            except Exception:
+                detail = resp.text[:300]
+            raise RuntimeError(f"OCR failed ({resp.status_code}): {detail}")
+        return resp.json()
+
+    def ocr_text(self, path: str, purpose: str = "text_recognition",
+                 session_id: str = None) -> str:
+        data = self.ocr_file(path, purpose=purpose, session_id=session_id)
+        pages = data.get("pages", []) if isinstance(data, dict) else []
+        return "\n\n".join(str(p.get("text", "")) for p in pages
+                           if isinstance(p, dict))
+
+    def _tool_headers(self, session_id: str = None) -> dict:
+        headers = self._request_headers(session_id)
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        return headers
+
+    @staticmethod
+    def _tool_json(resp, name: str):
+        if resp.status_code != 200:
+            try:
+                detail = resp.json()
+            except Exception:
+                detail = getattr(resp, "text", "")[:300]
+            raise RuntimeError(f"{name} failed ({resp.status_code}): {detail}")
+        return resp.json()
+
+    def tts(self, text: str, voice_id: str = "stella", fmt: str = "wav",
+            filter_markdown: bool = True, timeout: float = None) -> bytes:
+        """DeepSeek 语音合成，返回 WAV（或 PCM 原始字节）。"""
+        if not self._api_key:
+            raise RuntimeError("AI 客户端未配置，请在设置中填写 API Key")
+        if not text or not text.strip():
+            raise ValueError("TTS 文本不能为空")
+        payload = {
+            "text": text,
+            "voice_id": "tide" if voice_id == "tide" else "stella",
+            "format": "pcm" if fmt == "pcm" else "wav",
+            "filter_markdown": bool(filter_markdown),
+        }
+        resp = httpx.post(
+            self._api_v1_url("/tools/tts"),
+            headers={**self._tool_headers(), "Content-Type": "application/json"},
+            json=payload,
+            timeout=timeout if timeout is not None else self._timeout)
+        if resp.status_code != 200:
+            try:
+                detail = resp.json()
+            except Exception:
+                detail = getattr(resp, "text", "")[:300]
+            raise RuntimeError(f"TTS failed ({resp.status_code}): {detail}")
+        return resp.content
+
+    def tts_to_file(self, path: str, text: str, voice_id: str = "stella",
+                    fmt: str = "wav", filter_markdown: bool = True,
+                    timeout: float = None) -> str:
+        data = self.tts(text, voice_id=voice_id, fmt=fmt,
+                        filter_markdown=filter_markdown, timeout=timeout)
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        return str(target)
+
+    def asr_transcribe(self, path: str, timeout: float = None) -> dict:
+        """DeepSeek 语音识别，支持 16-bit PCM WAV / Ogg Opus。"""
+        if not self._api_key:
+            raise RuntimeError("AI 客户端未配置，请在设置中填写 API Key")
+        p = Path(path)
+        if not p.exists():
+            raise FileNotFoundError(path)
+        mime = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
+        with open(p, "rb") as fh:
+            data = fh.read()
+        resp = httpx.post(
+            self._api_v1_url("/tools/asr"),
+            headers=self._tool_headers(),
+            files=[("file", (p.name, data, mime))],
+            timeout=timeout if timeout is not None else max(self._timeout, 120.0))
+        return self._tool_json(resp, "ASR")
+
+    def asr_text(self, path: str, timeout: float = None) -> str:
+        data = self.asr_transcribe(path, timeout=timeout)
+        return str(data.get("text", "")) if isinstance(data, dict) else ""
+
+    def web_search(self, query: str, count: int = 10,
+                   ori_question: str = None, localization: str = "",
+                   need_content: bool = False,
+                   timeout: float = None) -> list:
+        """DeepSeek 网页搜索工具 API，返回结构化搜索结果列表。"""
+        if not self._api_key:
+            raise RuntimeError("AI 客户端未配置，请在设置中填写 API Key")
+        payload = {
+            "query": query,
+            "count": max(1, min(50, int(count or 10))),
+            "localization": localization or "",
+            "need_content": bool(need_content),
+        }
+        if ori_question:
+            payload["ori_question"] = ori_question
+        resp = httpx.post(
+            self._api_v1_url("/tools/search"),
+            headers={**self._tool_headers(), "Content-Type": "application/json"},
+            json=payload,
+            timeout=timeout if timeout is not None else self._timeout)
+        data = self._tool_json(resp, "Search")
+        results = data.get("results", []) if isinstance(data, dict) else []
+        return results if isinstance(results, list) else []
+
+    def fetch_url(self, url: str, timeout: float = None) -> dict:
+        """DeepSeek 网页抓取工具 API，返回 {title, content(Markdown)}。"""
+        if not self._api_key:
+            raise RuntimeError("AI 客户端未配置，请在设置中填写 API Key")
+        resp = httpx.post(
+            self._api_v1_url("/tools/fetch"),
+            headers={**self._tool_headers(), "Content-Type": "application/json"},
+            json={"url": url},
+            timeout=timeout if timeout is not None else self._timeout)
+        data = self._tool_json(resp, "Fetch")
+        return data if isinstance(data, dict) else {"title": "", "content": ""}
 
     # ── DeepSeek Beta 能力（前缀续写 / FIM）────────────────────────
 

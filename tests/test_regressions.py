@@ -524,6 +524,56 @@ class TestAIPanelFixes:
         saved = cm.load_conversation("conv_meta_test")
         assert saved[-1]["annotations"] == [{"type": "url_citation"}]
 
+    def test_image_attachment_converted_to_data_url_and_cleared(
+            self, qapp, monkeypatch, tmp_path):
+        from PySide6.QtGui import QImage, QColor
+        import ui.ai_panel as ap_mod
+        from ui.ai_panel import AIPanel
+        monkeypatch.setattr(ap_mod, "AIStreamWorker", _FakeWorker)
+        monkeypatch.setattr(ap_mod.ai_client, "_client", object())
+        img = tmp_path / "pic.png"
+        im = QImage(8, 8, QImage.Format_RGB32)
+        im.fill(QColor("#ff0000"))
+        assert im.save(str(img))
+        bad = tmp_path / "note.txt"
+        bad.write_text("x", encoding="utf-8")
+        config_manager.set("ai.image_detail", "low")
+        panel = AIPanel()
+        assert panel._add_attachment(str(tmp_path / "missing.png")) is False
+        assert panel._add_attachment(str(bad)) is False
+        assert panel._add_attachment(str(img)) is True
+        assert len(panel._attachments) == 1
+        assert panel._attach_bar.isHidden() is False
+        panel._input.setPlainText("请描述这张图")
+        panel._send()
+        assert panel._attachments == []
+        assert panel._attach_bar.isHidden() is True
+        sent = panel._worker.messages[-1]["content"]
+        assert isinstance(sent, list) and sent[0]["type"] == "text"
+        block = sent[1]
+        assert block["type"] == "image_url"
+        assert block["image_url"]["url"].startswith("data:image/png;base64,")
+        assert block["image_url"]["detail"] == "low"
+        stored = panel._conversation_messages[-1]["content"]
+        assert stored[1]["type"] == "local_image"
+        assert stored[1]["path"] == str(img)
+        assert "图片" in panel._message_display_text(
+            panel._conversation_messages[-1])
+        panel._on_chunk("红色方块")
+        panel._on_finished("红色方块")
+
+    def test_paste_image_from_clipboard(self, qapp):
+        from PySide6.QtGui import QImage, QColor
+        from PySide6.QtWidgets import QApplication
+        from ui.ai_panel import AIPanel
+        im = QImage(4, 4, QImage.Format_RGB32)
+        im.fill(QColor("#00ff00"))
+        QApplication.clipboard().setImage(im)
+        panel = AIPanel()
+        assert panel._paste_image_from_clipboard() is True
+        assert len(panel._attachments) == 1
+        assert panel._attachments[0]["path"].endswith(".png")
+
     def test_usage_detail_enriches_token_summary(self, qapp):
         from types import SimpleNamespace
         from ui.ai_panel import AIPanel
@@ -592,6 +642,8 @@ class TestTabAndSettingsFixes:
         dlg._ai_timeout.setValue(150)
         dlg._ai_auto_title.setChecked(False)
         dlg._ai_safety.setChecked(True)
+        dlg._ai_image_detail.setCurrentIndex(
+            dlg._ai_image_detail.findData("low"))
         dlg._save()
         assert config_manager.get("editor.font_size") == 18
         assert config_manager.get("theme") == "dark"
@@ -602,6 +654,7 @@ class TestTabAndSettingsFixes:
         assert config_manager.get("ai.request_timeout") == 150
         assert config_manager.get("ai.deepseek_auto_title") is False
         assert config_manager.get("ai.deepseek_safety_check") == "high"
+        assert config_manager.get("ai.image_detail") == "low"
 
     def test_test_connection_uses_configured_api_mode(self, qapp, monkeypatch):
         from PySide6.QtWidgets import QMessageBox
